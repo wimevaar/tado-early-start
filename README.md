@@ -1,0 +1,92 @@
+# tado Early Start
+
+A Home Assistant custom integration that estimates how long a tado X room needs
+to reach a temperature, then sends the setpoint early enough for the room to be
+near that temperature at a chosen time.
+
+## Install and configure
+
+Copy `custom_components/tado_early_start` into the Home Assistant
+`config/custom_components/` directory, restart Home Assistant, then add **tado
+Early Start** from **Settings → Devices & services → Add integration**. Add one
+entry per room and select that room's tado climate entity and a room temperature
+sensor. Optionally select an outdoor temperature sensor in the setup form or
+integration options. Choose whether to import historical training data and how
+many days to inspect (30 by default, up to 90). The query runs in the background
+and can take a while; it does not block Home Assistant startup. The **Historical
+training** sensor shows its status and processing progress. All model
+temperatures are converted to °C internally.
+
+The integration creates an **Estimated heat-up time** sensor for each room.
+Its attributes show the estimate source and the number of learned warm-up
+observations.
+
+## How it learns
+
+When a scheduled setpoint starts, the integration records the indoor
+temperature, requested temperature, and (if configured) outdoor temperature.
+When the room sensor reaches the target, it stores the elapsed warm-up time.
+If the room misses the ready-by time, it estimates the full duration from the
+observed rise rate and remaining temperature gap, then stores that estimate.
+Training data is saved across Home Assistant restarts and capped at 200 runs
+per room.
+
+If historical training is enabled, it also reads the selected entities from
+Home Assistant Recorder and tries to identify prior heating cycles and target
+crossings. Only cycles with enough recorded state changes can be reconstructed;
+history removed by Recorder's retention policy is unavailable.
+
+After eight valid warm-up observations, it fits a small ridge regression in
+plain Python. The base model predicts duration from the indoor-to-target gap.
+Once there are at least eight runs with outdoor readings spanning at least
+3 °C, the model also uses a cold-weather interaction with the indoor-to-target
+gap. No external machine-learning package is required. Predictions are capped
+at the configured maximum lead time.
+
+Until there are enough training observations, it falls back to the recent
+observed heating rate, then to the configurable default (12 minutes per °C by
+default). The estimate sensor exposes which method currently supplies its
+value: `weather_regression`, `regression`, `observed_heating_rate`, or
+`fallback`.
+
+## Schedule a room
+
+Call `tado_early_start.schedule` from an automation. `ready_at` is the time by
+which the room should be at the requested temperature. Select one configured
+`climate_entity`; if omitted, the schedule is applied to every configured room.
+
+```yaml
+alias: Warm the bathroom before 7
+trigger:
+  - platform: time
+    at: "05:00:00"
+action:
+  - service: tado_early_start.schedule
+    data:
+      climate_entity: climate.bathroom
+      target_temperature: 21
+      ready_at: "{{ today_at('07:00') }}"
+mode: single
+```
+
+The automation can run before the desired time; scheduling starts as soon as
+the call is made and the integration waits until the calculated start time.
+The climate setpoint stays active afterward, so the tado schedule or a later
+automation can take over. Call `tado_early_start.cancel` with the room's climate
+entity to remove its pending schedules.
+
+If the climate entity is off when early start begins, the integration switches
+it to heat and then sets the requested temperature. In auto mode, it only sets
+the temperature and leaves the mode unchanged.
+
+## Limits
+
+- The regression learns from completed early-start schedules and, when enabled,
+  reconstructed historical cycles. It does not import history into the database.
+- Outdoor influence is learned only when the sensor has supplied enough varied
+  readings during historical or scheduled warm-ups. Until then, the indoor-only
+  model or fallback is used.
+- Missed-deadline runs are approximate labels based on the observed rate, so
+  they are less reliable than runs where the target was reached.
+- Heat-up time also depends on ventilation, occupancy, heating output, and
+  thermal mass. The estimate is a guide, bounded by the maximum lead setting.

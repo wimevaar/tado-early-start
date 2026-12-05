@@ -1,0 +1,124 @@
+"""Config flow for tado Early Start."""
+
+from __future__ import annotations
+
+import voluptuous as vol
+
+from homeassistant import config_entries
+from homeassistant.core import callback
+from homeassistant.helpers import selector
+
+from .const import (
+    CONF_CLIMATE_ENTITY,
+    CONF_FALLBACK_MINUTES_PER_DEGREE,
+    CONF_HISTORY_DAYS,
+    CONF_HISTORY_TRAINING_ENABLED,
+    CONF_MAX_LEAD_MINUTES,
+    CONF_OUTDOOR_TEMPERATURE_SENSOR,
+    CONF_TEMPERATURE_SENSOR,
+    DEFAULT_FALLBACK_MINUTES_PER_DEGREE,
+    DEFAULT_HISTORY_DAYS,
+    DEFAULT_MAX_LEAD_MINUTES,
+    DOMAIN,
+)
+
+
+class TadoEarlyStartConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
+    """Add one room to early-start management."""
+
+    VERSION = 1
+
+    async def async_step_user(self, user_input=None):
+        """Select the tado climate and a room temperature sensor."""
+        errors = {}
+        if user_input is not None:
+            if self.hass.states.get(user_input[CONF_CLIMATE_ENTITY]) is None:
+                errors["base"] = "climate_not_found"
+            elif self.hass.states.get(user_input[CONF_TEMPERATURE_SENSOR]) is None:
+                errors["base"] = "sensor_not_found"
+            else:
+                await self.async_set_unique_id(user_input[CONF_CLIMATE_ENTITY])
+                self._abort_if_unique_id_configured()
+                self._async_abort_entries_match(
+                    {CONF_CLIMATE_ENTITY: user_input[CONF_CLIMATE_ENTITY]}
+                )
+                return self.async_create_entry(
+                    title=user_input[CONF_CLIMATE_ENTITY].replace("climate.", ""),
+                    data=user_input,
+                )
+
+        schema = vol.Schema(
+            {
+                vol.Required(CONF_CLIMATE_ENTITY): selector.EntitySelector(
+                    selector.EntitySelectorConfig(domain="climate")
+                ),
+                vol.Required(CONF_TEMPERATURE_SENSOR): selector.EntitySelector(
+                    selector.EntitySelectorConfig(domain="sensor", device_class="temperature")
+                ),
+                vol.Optional(CONF_OUTDOOR_TEMPERATURE_SENSOR): selector.EntitySelector(
+                    selector.EntitySelectorConfig(domain="sensor", device_class="temperature")
+                ),
+                vol.Required(CONF_HISTORY_TRAINING_ENABLED, default=True): selector.BooleanSelector(),
+                vol.Required(CONF_HISTORY_DAYS, default=DEFAULT_HISTORY_DAYS): vol.All(
+                    vol.Coerce(int), vol.Range(min=1, max=90)
+                ),
+            }
+        )
+        return self.async_show_form(step_id="user", data_schema=schema, errors=errors)
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry):
+        return TadoEarlyStartOptionsFlow(config_entry)
+
+
+class TadoEarlyStartOptionsFlow(config_entries.OptionsFlow):
+    """Tune the estimate fallback and outdoor sensor."""
+
+    def __init__(self, config_entry):
+        self.config_entry = config_entry
+
+    async def async_step_init(self, user_input=None):
+        if user_input is not None:
+            return self.async_create_entry(title="", data=user_input)
+        schema = vol.Schema(
+            {
+                vol.Required(
+                    CONF_FALLBACK_MINUTES_PER_DEGREE,
+                    default=self.config_entry.options.get(
+                        CONF_FALLBACK_MINUTES_PER_DEGREE,
+                        DEFAULT_FALLBACK_MINUTES_PER_DEGREE,
+                    ),
+                ): vol.All(vol.Coerce(float), vol.Range(min=1, max=60)),
+                vol.Required(
+                    CONF_MAX_LEAD_MINUTES,
+                    default=self.config_entry.options.get(
+                        CONF_MAX_LEAD_MINUTES, DEFAULT_MAX_LEAD_MINUTES
+                    ),
+                ): vol.All(vol.Coerce(int), vol.Range(min=15, max=360)),
+                vol.Optional(
+                    CONF_OUTDOOR_TEMPERATURE_SENSOR,
+                    default=self.config_entry.options.get(
+                        CONF_OUTDOOR_TEMPERATURE_SENSOR,
+                        self.config_entry.data.get(CONF_OUTDOOR_TEMPERATURE_SENSOR),
+                    ),
+                ): selector.EntitySelector(
+                    selector.EntitySelectorConfig(domain="sensor", device_class="temperature")
+                ),
+                vol.Required(
+                    CONF_HISTORY_TRAINING_ENABLED,
+                    default=self.config_entry.options.get(
+                        CONF_HISTORY_TRAINING_ENABLED,
+                        self.config_entry.data.get(CONF_HISTORY_TRAINING_ENABLED, True),
+                    ),
+                ): selector.BooleanSelector(),
+                vol.Required(
+                    CONF_HISTORY_DAYS,
+                    default=self.config_entry.options.get(
+                        CONF_HISTORY_DAYS,
+                        self.config_entry.data.get(CONF_HISTORY_DAYS, DEFAULT_HISTORY_DAYS),
+                    ),
+                ): vol.All(vol.Coerce(int), vol.Range(min=1, max=90)),
+            }
+        )
+        return self.async_show_form(step_id="init", data_schema=schema)

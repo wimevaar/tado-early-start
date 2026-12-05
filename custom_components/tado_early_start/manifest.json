@@ -1,0 +1,11 @@
+{
+  "domain": "tado_early_start",
+  "name": "tado Early Start",
+  "codeowners": [],
+  "config_flow": true,
+  "after_dependencies": ["recorder"],
+  "integration_type": "helper",
+  "iot_class": "local_polling",
+  "requirements": [],
+  "version": "0.2.0"
+}

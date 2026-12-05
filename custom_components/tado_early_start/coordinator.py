@@ -1,0 +1,272 @@
+"""Room temperature sampling and heat-up time estimation."""
+
+from __future__ import annotations
+
+from collections import deque
+from datetime import datetime, timedelta
+import logging
+
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import UnitOfTemperature
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
+from homeassistant.util import dt as dt_util
+from homeassistant.util.unit_conversion import TemperatureConverter
+
+from .const import (
+    CONF_CLIMATE_ENTITY,
+    CONF_FALLBACK_MINUTES_PER_DEGREE,
+    CONF_MAX_LEAD_MINUTES,
+    CONF_OUTDOOR_TEMPERATURE_SENSOR,
+    CONF_TEMPERATURE_SENSOR,
+    DEFAULT_FALLBACK_MINUTES_PER_DEGREE,
+    DEFAULT_MAX_LEAD_MINUTES,
+    DOMAIN,
+    UPDATE_INTERVAL_SECONDS,
+)
+from .regression import WarmupRegression
+
+_LOGGER = logging.getLogger(__name__)
+_MIN_VALID_RATE = 0.005  # °C/min; ignore tiny sensor noise
+_MAX_VALID_RATE = 0.20  # °C/min; ignore bad readings and direct sunlight spikes
+
+
+class EarlyStartCoordinator(DataUpdateCoordinator[dict[str, float | int | str | None]]):
+    """Track recent room warming and estimate time to the requested setpoint."""
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        entry: ConfigEntry,
+        training_samples: list[dict] | None = None,
+    ) -> None:
+        self.climate_entity = entry.data[CONF_CLIMATE_ENTITY]
+        self.temperature_sensor = entry.data[CONF_TEMPERATURE_SENSOR]
+        self.outdoor_temperature_sensor = entry.options.get(
+            CONF_OUTDOOR_TEMPERATURE_SENSOR,
+            entry.data.get(CONF_OUTDOOR_TEMPERATURE_SENSOR),
+        )
+        self.fallback_minutes_per_degree = float(
+            entry.options.get(
+                CONF_FALLBACK_MINUTES_PER_DEGREE,
+                DEFAULT_FALLBACK_MINUTES_PER_DEGREE,
+            )
+        )
+        self.max_lead_minutes = int(
+            entry.options.get(CONF_MAX_LEAD_MINUTES, DEFAULT_MAX_LEAD_MINUTES)
+        )
+        self._previous: tuple[datetime, float] | None = None
+        self._rates: deque[tuple[datetime, float]] = deque(maxlen=60)
+        self.model = WarmupRegression(training_samples)
+        self._history_progress: dict[str, float | int | str] = {
+            "history_training_status": "not_started",
+            "history_training_progress": 0,
+            "history_events_processed": 0,
+            "history_events_total": 0,
+            "history_new_samples": 0,
+            "history_message": "",
+        }
+        super().__init__(
+            hass,
+            _LOGGER,
+            name=f"{DOMAIN}_{entry.entry_id}",
+            update_interval=timedelta(seconds=UPDATE_INTERVAL_SECONDS),
+        )
+
+    async def _async_update_data(self) -> dict[str, float | int | str | None]:
+        """Sample current room temperature and learn a rate while heat is requested."""
+        now = dt_util.utcnow()
+        temp_state = self.hass.states.get(self.temperature_sensor)
+        climate_state = self.hass.states.get(self.climate_entity)
+        outdoor_state = (
+            self.hass.states.get(self.outdoor_temperature_sensor)
+            if self.outdoor_temperature_sensor
+            else None
+        )
+        current_temp: float | None = None
+        target_temp: float | None = None
+        outdoor_temp: float | None = None
+        if temp_state is not None:
+            try:
+                current_temp = TemperatureConverter.convert(
+                    float(temp_state.state),
+                    temp_state.attributes.get("unit_of_measurement", UnitOfTemperature.CELSIUS),
+                    UnitOfTemperature.CELSIUS,
+                )
+            except (TypeError, ValueError):
+                current_temp = None
+        if climate_state is not None:
+            try:
+                target_temp = TemperatureConverter.convert(
+                    float(climate_state.attributes.get("temperature")),
+                    climate_state.attributes.get(
+                        "temperature_unit", self.hass.config.units.temperature_unit
+                    ),
+                    UnitOfTemperature.CELSIUS,
+                )
+            except (TypeError, ValueError):
+                target_temp = None
+        if outdoor_state is not None:
+            try:
+                outdoor_temp = TemperatureConverter.convert(
+                    float(outdoor_state.state),
+                    outdoor_state.attributes.get("unit_of_measurement", UnitOfTemperature.CELSIUS),
+                    UnitOfTemperature.CELSIUS,
+                )
+            except (TypeError, ValueError):
+                outdoor_temp = None
+
+        sample_time = temp_state.last_updated if temp_state is not None else now
+        if current_temp is not None and (
+            self._previous is None or sample_time > self._previous[0]
+        ):
+            if self._previous is not None:
+                prev_time, prev_temp = self._previous
+                elapsed = (sample_time - prev_time).total_seconds() / 60
+                delta = current_temp - prev_temp
+                heat_active = self._heating_requested(climate_state, current_temp, target_temp)
+                if 0.9 <= elapsed <= 20 and heat_active and delta > 0:
+                    rate = delta / elapsed
+                    if _MIN_VALID_RATE <= rate <= _MAX_VALID_RATE:
+                        self._rates.append((sample_time, rate))
+            self._previous = (sample_time, current_temp)
+
+        while self._rates and now - self._rates[0][0] > timedelta(hours=2):
+            self._rates.popleft()
+
+        rate = self._learned_rate()
+        lead = None
+        source = "fallback"
+        if current_temp is not None and target_temp is not None:
+            lead, source = self.estimate_minutes(
+                target_temp, current_temp=current_temp, outdoor_temp=outdoor_temp
+            )
+        return {
+            "current_temperature": current_temp,
+            "target_temperature": target_temp,
+            "learned_rate": rate,
+            "minutes_to_target": lead,
+            "rate_source": source,
+            "outdoor_temperature": outdoor_temp,
+            "training_samples": self.model.sample_count,
+            **self._history_progress,
+        }
+
+    def set_history_progress(
+        self,
+        status: str,
+        progress: int,
+        *,
+        processed: int = 0,
+        total: int = 0,
+        new_samples: int = 0,
+        message: str = "",
+    ) -> None:
+        """Publish historical import progress to diagnostic entities."""
+        self._history_progress = {
+            "history_training_status": status,
+            "history_training_progress": progress,
+            "history_events_processed": processed,
+            "history_events_total": total,
+            "history_new_samples": new_samples,
+            "history_message": message,
+        }
+        if self.data is not None:
+            self.async_set_updated_data(
+                {
+                    **self.data,
+                    **self._history_progress,
+                    "training_samples": self.model.sample_count,
+                }
+            )
+
+    @staticmethod
+    def _heating_requested(climate_state, current_temp: float, target_temp: float | None) -> bool:
+        """Whether the room's climate entity is plausibly asking for heat."""
+        if climate_state is None:
+            return False
+        if climate_state.attributes.get("hvac_action") == "heating":
+            return True
+        hvac_mode = climate_state.state
+        return hvac_mode in ("heat", "auto") and target_temp is not None and target_temp > current_temp
+
+    def _learned_rate(self) -> float | None:
+        """Return a trimmed mean of recent positive warming measurements."""
+        if len(self._rates) < 3:
+            return None
+        values = sorted(rate for _, rate in self._rates)
+        # Trimming one value at each end avoids a single faulty temperature update.
+        core = values[1:-1] if len(values) >= 5 else values
+        return sum(core) / len(core)
+
+    @property
+    def training_samples(self) -> list[dict[str, float | None]]:
+        """Return serializable training observations."""
+        return list(self.model.samples)
+
+    @property
+    def learned_rate(self) -> float | None:
+        """Expose the recent measured heat rate for estimating missed schedules."""
+        return self._learned_rate()
+
+    def add_training_sample(
+        self, gap_c: float, outdoor_c: float | None, minutes: float
+    ) -> bool:
+        """Add a completed warm-up to the room's regression history."""
+        return self.model.add_sample(gap_c, outdoor_c, minutes)
+
+    def estimate_minutes(
+        self,
+        target: float,
+        *,
+        current_temp: float | None = None,
+        outdoor_temp: float | None = None,
+    ) -> tuple[int, str]:
+        """Estimate minutes to target and identify which estimator supplied it."""
+        if current_temp is None:
+            state = self.hass.states.get(self.temperature_sensor)
+            try:
+                current_temp = (
+                    TemperatureConverter.convert(
+                        float(state.state),
+                        state.attributes.get("unit_of_measurement", UnitOfTemperature.CELSIUS),
+                        UnitOfTemperature.CELSIUS,
+                    )
+                    if state is not None
+                    else None
+                )
+            except (TypeError, ValueError):
+                current_temp = None
+        if current_temp is None or current_temp >= target:
+            return 0, "already_at_temperature"
+        if outdoor_temp is None and self.outdoor_temperature_sensor:
+            state = self.hass.states.get(self.outdoor_temperature_sensor)
+            try:
+                outdoor_temp = (
+                    TemperatureConverter.convert(
+                        float(state.state),
+                        state.attributes.get("unit_of_measurement", UnitOfTemperature.CELSIUS),
+                        UnitOfTemperature.CELSIUS,
+                    )
+                    if state is not None
+                    else None
+                )
+            except (TypeError, ValueError):
+                outdoor_temp = None
+        gap = target - current_temp
+        model_minutes = self.model.predict(gap, outdoor_temp, self.max_lead_minutes)
+        if model_minutes is not None:
+            source = "weather_regression" if self.model.has_weather_model(outdoor_temp) else "regression"
+            return min(self.max_lead_minutes, max(0, round(model_minutes))), source
+        rate = self._learned_rate()
+        if rate is not None:
+            minutes = gap / rate
+            source = "observed_heating_rate"
+        else:
+            minutes = gap * self.fallback_minutes_per_degree
+            source = "fallback"
+        return min(self.max_lead_minutes, max(0, round(minutes))), source
+
+    def minutes_to_target(self, target: float, *, current_temp: float | None = None) -> int:
+        """Compatibility helper returning just the estimated number of minutes."""
+        return self.estimate_minutes(target, current_temp=current_temp)[0]

@@ -1,0 +1,213 @@
+"""Import previous heating runs from Home Assistant Recorder history."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+from functools import partial
+import asyncio
+import logging
+
+from homeassistant.components.recorder import get_instance, history
+from homeassistant.core import HomeAssistant, State
+from homeassistant.const import UnitOfTemperature
+from homeassistant.util import dt as dt_util
+from homeassistant.util.unit_conversion import TemperatureConverter
+
+from .coordinator import EarlyStartCoordinator
+
+_LOGGER = logging.getLogger(__name__)
+
+
+async def async_import_history(
+    hass: HomeAssistant,
+    coordinator: EarlyStartCoordinator,
+    model_store,
+    days: int,
+) -> None:
+    """Query Recorder in its executor and report parse progress as it proceeds."""
+    if "recorder" not in hass.config.components:
+        coordinator.set_history_progress(
+            "unavailable", 0, message="Recorder is not loaded; historical training was skipped."
+        )
+        return
+
+    climate_entity = coordinator.climate_entity
+    indoor_entity = coordinator.temperature_sensor
+    outdoor_entity = coordinator.outdoor_temperature_sensor
+    entity_ids = [climate_entity, indoor_entity]
+    if outdoor_entity:
+        entity_ids.append(outdoor_entity)
+
+    start_time = dt_util.utcnow() - timedelta(days=days)
+    end_time = dt_util.utcnow()
+    coordinator.set_history_progress(
+        "querying", 1, message=f"Reading up to {days} days of Recorder history."
+    )
+    try:
+        history_by_entity = await get_instance(hass).async_add_executor_job(
+            partial(
+                history.get_significant_states,
+                hass,
+                start_time,
+                end_time,
+                entity_ids=entity_ids,
+                include_start_time_state=True,
+                significant_changes_only=False,
+                minimal_response=False,
+                no_attributes=False,
+            )
+        )
+    except Exception:  # noqa: BLE001 - history must not prevent integration startup
+        coordinator.set_history_progress(
+            "error", 0, message="Recorder history could not be read; see the Home Assistant log."
+        )
+        _LOGGER.exception("Could not load Recorder history for %s", climate_entity)
+        return
+
+    events: list[tuple[datetime, str, State]] = []
+    for entity_id in entity_ids:
+        for state in history_by_entity.get(entity_id, []):
+            if isinstance(state, State):
+                events.append((state.last_updated, entity_id, state))
+    events.sort(key=lambda event: event[0])
+    total = len(events)
+    if total == 0:
+        await model_store.async_save(
+            {"samples": coordinator.training_samples, "history_imported": True}
+        )
+        coordinator.set_history_progress(
+            "complete", 100, new_samples=0, message="No matching history was found."
+        )
+        return
+
+    coordinator.set_history_progress(
+        "processing", 5, total=total, message=f"Processing {total} recorded state changes."
+    )
+    current_temp: float | None = None
+    outdoor_temp: float | None = None
+    climate_mode: str | None = None
+    climate_target: float | None = None
+    hvac_action: str | None = None
+    episode: dict[str, float | datetime | None] | None = None
+    previous_heating = False
+    new_samples = 0
+    update_every = max(1, total // 20)
+
+    for index, (timestamp, entity_id, state) in enumerate(events, start=1):
+        was_baseline = timestamp < start_time
+        prior_target = climate_target
+        if entity_id == indoor_entity:
+            current_temp = _state_temperature(state)
+        elif entity_id == outdoor_entity:
+            outdoor_temp = _state_temperature(state)
+        elif entity_id == climate_entity:
+            climate_mode = state.state
+            climate_target = _climate_target_c(state, hass)
+            hvac_action = state.attributes.get("hvac_action")
+
+        heating = _heating_requested(climate_mode, climate_target, hvac_action, current_temp)
+        target_changed = (
+            entity_id == climate_entity
+            and prior_target is not None
+            and climate_target is not None
+            and abs(climate_target - prior_target) >= 0.3
+        )
+
+        if not was_baseline:
+            if episode is not None and (not heating or target_changed):
+                episode = None
+            if heating and current_temp is not None and climate_target is not None and (
+                not previous_heating or target_changed
+            ):
+                gap = climate_target - current_temp
+                if 0.3 <= gap <= 20:
+                    episode = {
+                        "started_at": timestamp,
+                        "start_gap_c": gap,
+                        "outdoor_c": outdoor_temp,
+                        "target_c": climate_target,
+                    }
+            if episode is not None and current_temp is not None:
+                episode_target = float(episode["target_c"])
+                started_at = episode["started_at"]
+                elapsed = (timestamp - started_at).total_seconds() / 60
+                if current_temp >= episode_target - 0.05 and 1 <= elapsed <= 360:
+                    if coordinator.add_training_sample(
+                        float(episode["start_gap_c"]),
+                        episode["outdoor_c"],
+                        elapsed,
+                    ):
+                        new_samples += 1
+                    episode = None
+
+        previous_heating = heating
+        if index % update_every == 0 or index == total:
+            percent = 5 + round(90 * index / total)
+            coordinator.set_history_progress(
+                "processing",
+                percent,
+                processed=index,
+                total=total,
+                new_samples=new_samples,
+                message=f"Processed {index} of {total} recorded state changes.",
+            )
+            await asyncio.sleep(0)
+
+    await model_store.async_save(
+        {"samples": coordinator.training_samples, "history_imported": True}
+    )
+    coordinator.set_history_progress(
+        "complete",
+        100,
+        processed=total,
+        total=total,
+        new_samples=new_samples,
+        message=f"Historical import complete: {new_samples} warm-up runs learned.",
+    )
+    _LOGGER.info(
+        "Imported %s historical warm-up samples for %s from %s days of Recorder data",
+        new_samples,
+        climate_entity,
+        days,
+    )
+
+
+def _state_temperature(state: State) -> float | None:
+    """Convert a historical sensor state into Celsius."""
+    try:
+        return TemperatureConverter.convert(
+            float(state.state),
+            state.attributes.get("unit_of_measurement", UnitOfTemperature.CELSIUS),
+            UnitOfTemperature.CELSIUS,
+        )
+    except (TypeError, ValueError):
+        return None
+
+
+def _climate_target_c(state: State, hass: HomeAssistant) -> float | None:
+    """Read and convert a historical climate setpoint."""
+    try:
+        return TemperatureConverter.convert(
+            float(state.attributes.get("temperature")),
+            state.attributes.get("temperature_unit", hass.config.units.temperature_unit),
+            UnitOfTemperature.CELSIUS,
+        )
+    except (TypeError, ValueError):
+        return None
+
+
+def _heating_requested(
+    climate_mode: str | None,
+    target: float | None,
+    hvac_action: str | None,
+    current_temp: float | None,
+) -> bool:
+    """Infer whether historical climate state indicates a request for heat."""
+    if hvac_action == "heating":
+        return True
+    return (
+        climate_mode in ("heat", "auto")
+        and target is not None
+        and current_temp is not None
+        and target > current_temp
+    )

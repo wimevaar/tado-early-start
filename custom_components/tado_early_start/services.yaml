@@ -1,0 +1,41 @@
+schedule:
+  name: Schedule early start
+  description: >-
+    Set the selected tado room to the requested temperature early enough to
+    estimate reaching it by ready_at. Times must include a timezone or be local HA time.
+  fields:
+    target_temperature:
+      name: Target temperature
+      required: true
+      example: 20
+      selector:
+        number:
+          min: 5
+          max: 30
+          step: 0.5
+          unit_of_measurement: °C
+          mode: box
+    ready_at:
+      name: Comfortable by
+      description: ISO 8601 datetime, preferably with timezone.
+      required: true
+      example: "2026-12-06T07:00:00+01:00"
+      selector:
+        datetime:
+    climate_entity:
+      name: tado climate entity
+      description: Leave empty to schedule all configured rooms.
+      required: false
+      selector:
+        entity:
+          domain: climate
+cancel:
+  name: Cancel schedule
+  description: Cancel all pending schedules for the selected room.
+  fields:
+    climate_entity:
+      name: tado climate entity
+      required: true
+      selector:
+        entity:
+          domain: climate
