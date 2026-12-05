@@ -4,7 +4,18 @@ A Home Assistant custom integration that estimates how long a tado X room needs
 to reach a temperature, then sends the setpoint early enough for the room to be
 near that temperature at a chosen time.
 
-## Install and configure
+> **HACS availability:** HACS cannot access private GitHub repositories. This
+> repository is currently private, so it cannot yet be installed through HACS.
+> When the repository is public, add it in HACS as a custom repository of type
+> **Integration**. Inclusion in HACS's default store is a separate review process.
+
+## Install through HACS
+
+After the repository is public, open HACS, choose **Custom repositories**, add
+`https://github.com/wimevaar/tado-early-start`, and select **Integration**. Then
+install **tado Early Start** and restart Home Assistant.
+
+## Manual install and configure
 
 Copy `custom_components/tado_early_start` into the Home Assistant
 `config/custom_components/` directory, restart Home Assistant, then add **tado
@@ -74,6 +85,12 @@ the call is made and the integration waits until the calculated start time.
 The climate setpoint stays active afterward, so the tado schedule or a later
 automation can take over. Call `tado_early_start.cancel` with the room's climate
 entity to remove its pending schedules.
+
+To submit this integration for inclusion in HACS's default store, the repository
+must be public and also pass HACS validation and Home Assistant Hassfest. HACS
+requires an OSI-approved license and a published GitHub release for default
+store submissions. This repository does not yet include a license; choose one
+before making it public or submitting it to the default store.
 
 If the climate entity is off when early start begins, the integration switches
 it to heat and then sets the requested temperature. In auto mode, it only sets
