@@ -13,6 +13,9 @@
       },
       "history_retrain": {
         "name": "Opnieuw trainen uit historie"
+      },
+      "acknowledge_timer": {
+        "name": "Gecontroleerde tado-timer bevestigen"
       }
     },
     "sensor": {
@@ -84,8 +87,9 @@
           "outdoor_temperature_sensor": "Bron voor buitentemperatuur (optioneel)",
           "history_training_enabled": "Historische trainingsgegevens importeren",
           "history_days": "Maximale Recorder-terugkijkperiode (dagen)",
-          "active_control": "Tijdelijke voorverwarming inschakelen",
-          "operator_gate_entity": "Vakantie- of blokkeersignaal (aan blokkeert verwarming)"
+          "operator_gate_entity": "Vakantie- of blokkeersignaal (aan blokkeert verwarming)",
+          "active_control": "Automatische tijdelijke verwarming inschakelen",
+          "home_permission_entity": "Onafhankelijke thuistoestemming (aan betekent thuis)"
         },
         "data_description": {
           "fallback_minutes_per_degree": "Wordt gebruikt totdat het model genoeg voorbeelden of een recente gemeten opwarmsnelheid heeft. Standaard 12 minuten per °C.",
@@ -98,13 +102,13 @@
           "outdoor_temperature_sensor": "Kies een temperatuursensor of weerentiteit van een willekeurige aanbieder, bijvoorbeeld Buienradar of yr.no. Bij weerentiteiten leest de integratie het standaardattribuut temperature. Laat leeg om zonder buitentemperatuur te trainen.",
           "history_training_enabled": "Leer van schone temperatuurstijgingen in de gekozen Recorder-periode, ook als de kamer de setpoint niet haalt. Zolang dit aanstaat kun je met Opnieuw trainen uit historie de periode opnieuw importeren. Zet dit uit om historische import over te slaan; live training blijft beschikbaar.",
           "history_days": "Maximale terugkijkperiode. Alleen Recorder-data die in deze periode werkelijk bewaard is, wordt geïmporteerd. Zonder bruikbare historie zijn er geen historische voorbeelden; live training kan later wel beginnen.",
-          "active_control": "Een lopende timer loopt in tado af na pauzeren of annuleren."
+          "active_control": "Hijack kan een opdracht offline vasthouden. Pauze en annuleren trekken die opdracht niet in. Controleer het programma in tado vóór bevestiging van een onzekere timer."
         }
       }
     },
     "error": {
-      "missing_operator_gate": "Selecteer een beschikbaar vakantie- of blokkeersignaal.",
-      "missing_safe_contract": "Deze zone vereist een compatibele Tado Hijack-service."
+      "missing_hijack": "Selecteer een beschikbare Hijack-verwarmingsentiteit.",
+      "missing_gates": "Selecteer twee verschillende, beschikbare signalen voor thuis en vakantie."
     }
   }
 }

@@ -8,7 +8,7 @@ from homeassistant import config_entries
 from homeassistant.core import callback
 from homeassistant.helpers import selector
 
-from .hijack_adapter import HijackAdapter
+from .hijack_adapter import HijackRoom
 from .const import (
     CONF_CLIMATE_ENTITY,
     CONF_CALENDAR_ENTITY,
@@ -118,22 +118,27 @@ class TadoEarlyStartOptionsFlow(config_entries.OptionsFlow):
         errors = {}
         if user_input is not None:
             if user_input.get("active_control"):
-                gate_id = user_input.get("operator_gate_entity")
-                gate = self.hass.states.get(gate_id) if gate_id else None
-                climate = self.config_entry.data[CONF_CLIMATE_ENTITY]
-                status = await HijackAdapter(self.hass, climate).status()
-                if gate is None or gate.state not in ("on", "off"):
-                    errors["base"] = "missing_operator_gate"
-                elif not status or status.get("direct_cloud_route") is not True:
-                    errors["base"] = "missing_safe_contract"
+                hijack = HijackRoom(self.hass, self.config_entry.data[CONF_CLIMATE_ENTITY])
+                entry = hijack.registry_entry
+                gates = [self.hass.states.get(user_input.get(key, "")) for key in ("home_permission_entity", "operator_gate_entity")]
+                if not entry or not self.hass.services.has_service("tado_hijack", "set_mode"):
+                    errors["base"] = "missing_hijack"
+                elif len({gate.entity_id for gate in gates if gate}) != 2 or any(
+                    gate is None or gate.state not in ("on", "off") for gate in gates
+                ):
+                    errors["base"] = "missing_gates"
                 else:
-                    user_input["confirmed_binding"] = [status["config_entry_id"], str(status["zone_id"])]
+                    user_input["confirmed_climate_id"] = entry.id
             if not errors:
                 return self.async_create_entry(title="", data=user_input)
         schema = vol.Schema(
             {
+                vol.Optional("enable_plan_refresh", default=self.config_entry.options.get("enable_plan_refresh", False)):
+                    selector.BooleanSelector(),
                 vol.Optional("active_control", default=self.config_entry.options.get("active_control", False)):
                     selector.BooleanSelector(),
+                vol.Optional("home_permission_entity"):
+                    selector.EntitySelector(selector.EntitySelectorConfig(domain=["binary_sensor", "input_boolean", "switch"])),
                 vol.Optional("operator_gate_entity"):
                     selector.EntitySelector(selector.EntitySelectorConfig(domain=["binary_sensor", "input_boolean", "switch"])),
                 vol.Required(

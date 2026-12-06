@@ -3,14 +3,18 @@
 from datetime import timedelta
 import asyncio
 import logging
+from hashlib import sha256
+import json
 
 from homeassistant.const import Platform
 from homeassistant.core import callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_track_state_change_event, async_track_time_interval
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
+from .calendar_budget import RefreshBudget
 from .calendar_schedule import async_update_calendar, configured_calendar
 from .const import (
     ATTR_READY_AT, ATTR_TARGET_TEMPERATURE, CALENDAR_POLL_INTERVAL_SECONDS,
@@ -19,7 +23,8 @@ from .const import (
 )
 from .coordinator import EarlyStartCoordinator
 from .hijack_adapter import number
-from .history_training import start_history_import
+from .history_training import commit_training, start_history_import
+from .training_data import Collector
 from .room_control import Room, load_records, parse_ready
 
 _LOGGER = logging.getLogger(__name__)
@@ -27,7 +32,9 @@ _PLATFORMS = [Platform.SENSOR, Platform.BUTTON, Platform.SWITCH]
 
 
 async def async_setup(hass, config):
-    entries = hass.data.setdefault(DOMAIN, {"entries": {}})["entries"]
+    storage = hass.data.setdefault(DOMAIN, {"entries": {}})
+    storage["refresh_budget"] = RefreshBudget(hass)
+    entries = storage["entries"]
 
     def selected(call):
         entity_id = call.data.get("climate_entity")
@@ -71,12 +78,25 @@ async def async_setup_entry(hass, entry):
     prefix = f"{DOMAIN}_{entry.entry_id}"
     store = Store(hass, 1, f"{prefix}_runtime")
     calendar_store = Store(hass, 1, f"{prefix}_calendar")
-    model_store = Store(hass, 1, f"{prefix}_model")
+    model_store = Store(hass, 1, f"{prefix}_model_v2")
     model_data = await model_store.async_load() or {}
     calendar_data = await calendar_store.async_load() or {}
-    coordinator = EarlyStartCoordinator(
-        hass, entry, model_data.get("samples", []), model_data.get("historical_rate_samples", [])
-    )
+    coordinator = EarlyStartCoordinator(hass, entry)
+    registry = er.async_get(hass)
+    confirmed_id = entry.options.get("confirmed_climate_id")
+    if confirmed_id and (binding := registry.async_get(confirmed_id)):
+        coordinator.climate_entity = binding.entity_id
+    sources = []
+    for entity_id in (
+        coordinator.climate_entity, coordinator.temperature_sensor,
+        coordinator.outdoor_temperature_sensor, coordinator.auxiliary_heating_entity,
+    ):
+        source = registry.async_get(entity_id) if entity_id else None
+        sources.append(source.id if source else entity_id)
+    fingerprint = sha256(json.dumps(sources).encode()).hexdigest()[:24]
+    dataset = model_data.get("datasets", {}).get(fingerprint, {})
+    coordinator.set_training_dataset(dataset)
+    live = Collector("live", fingerprint)
     now = dt_util.utcnow()
     storage_failed = False
     saved = None
@@ -93,6 +113,10 @@ async def async_setup_entry(hass, entry):
             state = {key: value for key, value in saved.items() if key != "records"}
             if (journal := state.get("journal")) is not None:
                 if not isinstance(journal, dict) or not isinstance(journal.get("request_id"), str):
+                    raise ValueError("Invalid dispatch journal")
+                if not number(journal.get("target_c"), 5, 30) or journal.get("status") not in (
+                    "prepared", "submitted", "uncertain", "timer_observed"
+                ):
                     raise ValueError("Invalid dispatch journal")
                 if journal.get("status") == "prepared":
                     journal["status"] = "uncertain"
@@ -111,7 +135,7 @@ async def async_setup_entry(hass, entry):
         "model_store_lock": asyncio.Lock(), "history_import_task": None,
         "calendar_store": calendar_store, "calendar_entity": configured_calendar(entry),
         "calendar_last_sync": calendar_data.get("last_sync"),
-        "tasks": set(),
+        "tasks": set(), "fingerprint": fingerprint,
     }
     await coordinator.async_refresh()
     coordinator.async_set_updated_data({
@@ -127,6 +151,11 @@ async def async_setup_entry(hass, entry):
     async def tick(_now=None):
         await coordinator.async_refresh()
         await room.evaluate()
+        if room.closed:
+            return
+        duration, rate = room.observe_training(live)
+        if duration or rate:
+            await commit_training(entry_data, [duration] if duration else [], [rate] if rate else [])
 
     @callback
     def queue_refresh(event):
@@ -152,11 +181,11 @@ async def async_setup_entry(hass, entry):
     ))
     entry.async_on_unload(entry.add_update_listener(async_reload_entry))
     await refresh_calendar()
-    await room.evaluate(dispatch=False)
+    await room.evaluate()
     await hass.config_entries.async_forward_entry_setups(entry, _PLATFORMS)
     if not room.option(CONF_HISTORY_TRAINING_ENABLED, True):
         coordinator.set_history_progress("disabled", 0, message="Historical training is disabled.")
-    elif int(model_data.get("history_training_version", 0)) >= HISTORY_TRAINING_VERSION:
+    elif int(dataset.get("history_training_version", 0)) >= HISTORY_TRAINING_VERSION:
         coordinator.set_history_progress("complete", 100, message="Historical training was already imported.")
     else:
         start_history_import(hass, entry, entry_data)

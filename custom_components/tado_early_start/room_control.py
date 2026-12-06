@@ -2,17 +2,18 @@
 
 import asyncio
 from datetime import datetime, timedelta, timezone
-import logging
 from uuid import uuid4
 
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.const import UnitOfTemperature
+from homeassistant.util.unit_conversion import TemperatureConverter
 from homeassistant.util import dt as dt_util
 
-from .const import CONF_DRY_RUN, CONF_MAX_LEAD_MINUTES, DEFAULT_MAX_LEAD_MINUTES
-from .hijack_adapter import HijackAdapter, fresh, number, stamp, zone_clear
-from .room_runtime import RoomSnapshot, evaluate_room
+from .const import CONF_DRY_RUN
+from .coordinator import temperature_state_to_c
+from .hijack_adapter import HijackRoom, fresh, number, reported, stamp
+from .room_runtime import select_opportunity, timer_minutes, zone_clear
 
-_LOGGER = logging.getLogger(__name__)
 _TERMINAL = {"cancelled", "expired", "sent", "skipped", "interrupted"}
 
 
@@ -81,15 +82,17 @@ class Room:
         self.state = state
         self.records = records
         self.lock = asyncio.Lock()
-        self.adapter = HijackAdapter(hass, coordinator.climate_entity)
         self.closed = False
+        self.revision = 0
+        self.dispatch_task = None
+        self.adapter = HijackRoom(hass, coordinator.climate_entity)
         self.storage_failed = False
-        self.dispatch = None
         self.started = dt_util.utcnow()
         self.native_plan = []
         self.native_stamp = None
+        self.native_calendar_id = None
         self.native_rises = set()
-        self.calendar_valid = False
+        self.calendar_revision = None
 
     def option(self, key, default=None):
         return self.entry.options.get(key, self.entry.data.get(key, default))
@@ -134,231 +137,310 @@ class Room:
             await self.save()
 
     async def cancel(self):
+        self.revision += 1
         async with self.lock:
-            count = 0
-            for record in self.records.values():
-                if record["status"] == "waiting":
-                    record["status"] = "cancelled"
-                    count += 1
-            try:
-                if count:
-                    await self.save()
-            finally:
-                task = self.revoke()
-        if task:
-            await task
-        return count
+            self._require_storage()
+            waiting = [row for row in self.records.values() if row["status"] == "waiting"]
+            for record in waiting:
+                record["status"] = "cancelled"
+            if waiting:
+                await self.save()
+        return len(waiting)
 
     async def pause(self, value):
+        self.revision += 1
         async with self.lock:
+            self._require_storage()
             self.state["paused"] = value
-            try:
-                await self.save()
-            finally:
-                task = self.revoke() if value else None
-        if task:
-            await task
+            await self.save()
 
-    def revoke(self):
-        if self.dispatch and not self.dispatch.done():
-            request_id = self.state["journal"]["request_id"]
-            return self.hass.async_create_task(self._revoke(request_id))
-        return None
+    def _require_storage(self):
+        if self.closed or self.storage_failed:
+            raise HomeAssistantError("Room scheduler storage is unavailable")
 
-    async def _revoke(self, request_id):
+    def permission(self):
+        gate = self.option("operator_gate_entity")
+        state = self.hass.states.get(gate) if gate else None
+        return state.state if state and state.state in ("on", "off") else "unknown"
+
+    def _active(self):
+        entry = self.adapter.registry_entry
+        return bool(
+            self.option("active_control", False) and entry
+            and self.option("confirmed_climate_id") == entry.id
+        )
+
+    def _signal(self, key, required, now):
+        entity_id = self.option(key)
+        state = self.hass.states.get(entity_id) if entity_id else None
+        if not state or state.state != required or state.attributes.get("restored"):
+            return False
+        return state.domain == "input_boolean" or reported(state, now, 15, self.started) is not None
+
+    def _allowed(self, evidence, now):
+        return (
+            self._active() and not self.closed and not self.storage_failed
+            and not self.state.get("paused") and not self.option(CONF_DRY_RUN, False)
+            and not self.state.get("legacy_unverified")
+            and self._signal("home_permission_entity", "on", now)
+            and self._signal("operator_gate_entity", "off", now)
+            and evidence.supported and evidence.route_ready and evidence.home
+            and not evidence.held and evidence.quota
+            and sum(
+                row["coordinator"].climate_entity == self.coordinator.climate_entity
+                for row in self.hass.data["tado_early_start"]["entries"].values()
+            ) == 1
+        )
+
+    def _target_for(self, climate, target):
+        if not climate or not number(target, 5, 30):
+            return None, None
+        attrs = climate.attributes
+        unit = self.hass.config.units.temperature_unit
+        convert = TemperatureConverter.convert
         try:
-            async with asyncio.timeout(5):
-                await self.adapter.call("early_start_revoke", request_id=request_id)
-        except Exception:
-            _LOGGER.warning("Unable to confirm revocation of an Early Start request")
+            low = convert(attrs["min_temp"], unit, UnitOfTemperature.CELSIUS)
+            high = convert(attrs["max_temp"], unit, UnitOfTemperature.CELSIUS)
+            step = convert(attrs["min_temp"] + attrs["target_temp_step"], unit, UnitOfTemperature.CELSIUS) - low
+            current = convert(attrs["temperature"], unit, UnitOfTemperature.CELSIUS)
+        except (KeyError, TypeError, ValueError):
+            return None, None
+        if not number(step, 0.01, 5) or not number(current, 0, 40) or not number(target, low, high):
+            return None, None
+        steps = (target - low) / step
+        normalized = round(low + (int(steps) + (steps % 1 > 0.500000001)) * step, 6)
+        return (normalized, current) if number(normalized, max(5, low), min(30, high)) else (None, None)
 
-    def publish(self, reason):
-        data = self.coordinator.data or {}
-        journal = self.state.get("journal") or {}
-        fields = {
-            "control_reason": reason, "control_paused": self.state.get("paused", False),
-            "timer_expires_at": journal.get("expires_at"), "write_state": journal.get("status"),
-        }
-        if any(data.get(k) != v for k, v in fields.items()):
-            self.coordinator.async_set_updated_data({**data, **fields})
+    def _calendar_ok(self, record, now):
+        if record["schedule_source"] != "calendar":
+            return True
+        native = self.hass.states.get(self.native_calendar_id) if self.native_calendar_id else None
+        source_id = record.get("calendar_entity")
+        source = self.hass.states.get(source_id) if source_id else None
+        return bool(
+            source and source.last_updated == self.calendar_revision
+            and native and native.state not in ("unknown", "unavailable")
+            and stamp(native.attributes.get("updated_at")) == self.native_stamp
+            and fresh(self.native_stamp, now, 1440)
+            and (record["ready_at"], record["target_temperature"]) in self.native_rises
+        )
+
+    def _window(self, record, now, evidence, indoor):
+        target, current = self._target_for(evidence.zone_state, record["target_temperature"])
+        if target is None or max(current, indoor) >= target - 0.05 or not self._calendar_ok(record, now):
+            return None
+        ready = record["ready_at"]
+        expiry = ready
+        if record["schedule_source"] == "manual" and fresh(self.native_stamp, now, 1440):
+            expiry = min((block.start for block in self.native_plan if now < block.start < ready), default=ready)
+        lead, _ = self.coordinator.estimate_minutes(target, current_temp=indoor)
+        return ready - timedelta(minutes=min(15, lead)), expiry, target
 
     async def evaluate(self, *, dispatch=True):
-        if self.closed:
-            return
-        try:
-            async with asyncio.timeout(5):
-                status = await self.adapter.status()
-        except TimeoutError:
-            status = None
         async with self.lock:
             if self.closed:
                 return
-            await self._evaluate(status, dispatch)
-
-    async def _evaluate(self, status, dispatch):
-        now = dt_util.utcnow()
-        changed = False
-        active = self.option("active_control", False)
-        data = self.coordinator.data or {}
-        samples = self.hass.states.get(self.coordinator.temperature_sensor)
-        sample_stamp = getattr(samples, "last_reported", None)
-        indoor = data.get("current_temperature")
-        indoor_valid = fresh(sample_stamp, now, 10) and sample_stamp >= self.started
-        if samples and (samples.attributes.get("restored") or samples.state in ("unknown", "unavailable")):
-            indoor_valid = False
-        gate = self.option("operator_gate_entity")
-        permission = self.hass.states.get(gate) if gate else None
-        gate_open = bool(permission and permission.state == "off")
-        zone_time = stamp(status["observed_at"].get("zone")) if status else None
-        presence_time = stamp(status["observed_at"].get("presence")) if status else None
-        journal = self.state.get("journal")
-        if journal:
-            expires = stamp(journal.get("expires_at"))
+            now = dt_util.utcnow()
+            changed = False
+            data = self.coordinator.data or {}
+            indoor = data.get("current_temperature")
+            sensor = reported(self.hass.states.get(self.coordinator.temperature_sensor), now, 10, self.started)
+            indoor_valid = bool(sensor and number(indoor, -10, 50))
+            evidence = self.adapter.evidence(now, self.started)
+            journal = self.state.get("journal")
+            if journal and journal.get("status") != "prepared" and not self.storage_failed:
+                timer = evidence.observed_timer
+                command_time = stamp(journal.get("command_at"))
+                target, current = self._target_for(evidence.zone_state, journal["target_c"])
+                if (
+                    journal["status"] in ("submitted", "uncertain")
+                    and command_time and timer and evidence.zone_mode
+                    and evidence.zone_mode.last_updated >= command_time
+                    and evidence.zone_mode.state != "schedule"
+                    and target is not None and abs(current - target) <= 0.05
+                    and now < timer <= command_time + timedelta(minutes=16)
+                ):
+                    journal["status"] = "timer_observed"
+                    journal["observed_expiry"] = timer.isoformat()
+                    changed = True
+                expiry = stamp(journal.get("observed_expiry"))
+                if expiry and now >= expiry and not evidence.held and evidence.zone_mode.last_updated >= expiry:
+                    self.state["journal"] = journal = None
+                    changed = True
+            candidates = []
+            manuals = []
+            for key, record in list(self.records.items()):
+                ready = record["ready_at"]
+                if ready < now - timedelta(days=1):
+                    del self.records[key]
+                    changed = True
+                    continue
+                if record["status"] != "waiting":
+                    continue
+                if ready <= now:
+                    record["status"] = "expired"
+                    changed = True
+                    continue
+                if not indoor_valid:
+                    record.pop("proposed_start_at", None)
+                    continue
+                target = record["target_temperature"]
+                lead, estimate_source = self.coordinator.estimate_minutes(target, current_temp=indoor)
+                record.update(
+                    proposed_start_at=ready - timedelta(minutes=lead),
+                    proposed_lead_minutes=lead, execution_lead_minutes=min(15, lead),
+                    estimate_source=estimate_source, dry_run=self.option(CONF_DRY_RUN, False),
+                )
+                if not (window := self._window(record, now, evidence, indoor)):
+                    continue
+                start, expiry, _ = window
+                manual = record["schedule_source"] == "manual"
+                if manual:
+                    manuals.append((start, expiry))
+                if start <= now and now + timedelta(seconds=90) <= expiry:
+                    candidates.append((not manual, ready, key))
+            if changed and not self.storage_failed:
+                await self.save()
+            reason = self._reason(evidence, indoor_valid, journal, now)
             if (
-                expires and now >= expires and zone_clear(status)
-                and fresh(zone_time, now, 10) and zone_time > expires
-                and not (self.dispatch and not self.dispatch.done())
+                dispatch and candidates and not journal and self._allowed(evidence, now)
+                and (self.dispatch_task is None or self.dispatch_task.done())
             ):
-                self.state["journal"] = journal = None
-                changed = True
-        if self.state.get("legacy_unverified") and zone_clear(status) and fresh(zone_time, now, 10) and zone_time > self.started:
-            self.state["legacy_unverified"] = False
-            changed = True
-        base = "F1_OBSERVATION"
-        plan_valid = (
-            fresh(self.native_stamp, now, 1440)
-            and status is not None
-            and stamp(status.get("plan_updated_at")) == self.native_stamp
-            and type(status.get("plan_revision")) is int
-        )
-        candidates = []
-        windows = []
-        for key, record in list(self.records.items()):
-            ready = record["ready_at"]
-            if ready < now - timedelta(days=1):
-                del self.records[key]
-                changed = True
-                continue
-            if record["status"] != "waiting":
-                continue
-            if ready <= now:
-                record["status"] = "expired"
-                changed = True
-                continue
-            target = record["target_temperature"]
-            lead, estimate_source = (
-                self.coordinator.estimate_minutes(target, current_temp=indoor)
-                if number(indoor, -10, 50) else (0, "temperature_unavailable")
-            )
-            limit = self.option(CONF_MAX_LEAD_MINUTES, DEFAULT_MAX_LEAD_MINUTES)
-            record["proposed_start_at"] = ready - timedelta(minutes=min(lead, limit))
-            record["proposed_lead_minutes"] = min(lead, limit)
-            record["estimate_source"] = estimate_source
-            record["dry_run"] = self.option(CONF_DRY_RUN, False)
-            window_start = ready - timedelta(minutes=min(lead, limit, 15))
-            is_manual = record["schedule_source"] == "manual"
-            windows.append((window_start, ready, is_manual))
+                key = select_opportunity(candidates, manuals, now)
+                if key is None:
+                    reason = "manual_conflict"
+                else:
+                    self.dispatch_task = self.hass.async_create_task(self._dispatch(key, self.revision))
+                    reason = "preparing_timer"
+            self._publish(reason, journal, sensor)
 
-            bound = self.option("confirmed_binding")
-            matches = bool(status and bound == [status["config_entry_id"], str(status["zone_id"])])
-            duplicate = sum(
-                room["coordinator"].climate_entity == self.coordinator.climate_entity
-                for room in self.hass.data["tado_early_start"]["entries"].values()
-            ) > 1
-            target_min = status.get("target_min_c") if status else None
-            target_max = status.get("target_max_c") if status else None
-            target_step = status.get("target_step_c") if status else None
-            valid_target = (
-                number(target_min, 0, 40) and number(target_max, target_min, 40)
-                and number(target_step, 0.01, 5) and number(target, target_min, target_max)
-            )
-            if valid_target:
-                units = (target - target_min) / target_step
-                target = round(target_min + (int(units) + (units % 1 > 0.500000001)) * target_step, 6)
-                valid_target = number(target, target_min, target_max)
-            calendar_evidence = plan_valid and self.calendar_valid and (
-                record["ready_at"], record["target_temperature"]
-            ) in self.native_rises
-            expiry = min(
-                (block.start for block in self.native_plan if now < block.start < ready),
-                default=ready,
-            ) if is_manual and plan_valid else ready
-            f = evaluate_room(
-                RoomSnapshot(
-                    now, ready, target, indoor,
-                    status.get("scheduled_target_c") if status and number(status.get("scheduled_target_c"), 0, 40) else None,
-                    status["effective_presence"] if status and fresh(presence_time, now, 15) and "effective_presence" in status else None,
-                    "SCHEDULE" if zone_clear(status) and not journal and not self.state.get("legacy_unverified") else None,
-                    gate_open, 1 if status and active and matches else None,
-                    zone_unique=not duplicate, paused=self.state.get("paused", False),
-                    dry_run=self.option(CONF_DRY_RUN, False),
-                    evidence_valid=bool(
-                        (is_manual or calendar_evidence) and valid_target and indoor_valid and fresh(zone_time, now, 10)
-                        and number(status.get("scheduled_target_c"), 0, 40)
-                        and number(status.get("effective_target_c"), 0, 40)
-                        and not self.storage_failed
-                    ),
-                    provider_supported=bool(status and status.get("direct_cloud_route") is True
-                                            and status["budget"].get("status") == "available"),
-                ), lead, limit,
-            )
-            record["control_reason"] = f.code
-            if f.eligible and now >= window_start:
-                candidates.append((not is_manual, ready, key, target, expiry))
-            base = f.code
-        if changed and not self.storage_failed:
-            await self.save()
-        self.publish("F3_PENDING_CONFIRMATION" if journal else base)
-        if not dispatch or not candidates or self.storage_failed:
-            return
-        candidates.sort()
-        calendar, ready, key, target, expiry = candidates[0]
-        if calendar and any(manual and start < ready and end > now for start, end, manual in windows):
-            self.publish("F7_MANUAL_RESERVED")
-            return
-        send_before = min(expiry - timedelta(seconds=60), now + timedelta(seconds=15))
-        if send_before <= now:
-            return
-        request_id = str(uuid4())
-        self.state["journal"] = {
-            "request_id": request_id, "status": "prepared", "expires_at": expiry.isoformat(),
-            "send_before": send_before.isoformat(), "schedule_id": key,
+    def _reason(self, evidence, indoor_valid, journal, now):
+        if self.storage_failed:
+            return "storage_unavailable"
+        if self.state.get("paused"):
+            return "paused"
+        if self.option(CONF_DRY_RUN, False):
+            return "dry_run"
+        if not self._active():
+            return "observation"
+        if journal:
+            return journal["status"]
+        if self.state.get("legacy_unverified"):
+            return "legacy_override_unverified"
+        if not self._signal("operator_gate_entity", "off", now):
+            return "vacation_blocked"
+        if not evidence.home or not self._signal("home_permission_entity", "on", now):
+            return "home_unconfirmed"
+        if not evidence.route_ready or not evidence.supported:
+            return "unsupported_hijack_route"
+        if not evidence.quota:
+            return "quota_unavailable"
+        if evidence.held:
+            return "zone_not_on_schedule"
+        return "waiting" if indoor_valid else "temperature_unavailable"
+
+    def _publish(self, reason, journal, sensor):
+        data = self.coordinator.data or {}
+        diagnostics = {
+            "control_reason": reason, "control_paused": self.state.get("paused", False),
+            "operator_gate_state": self.permission(),
+            "temperature_observed_at": sensor.last_reported.isoformat() if sensor else None,
+            "timer_observed_expiry": journal.get("observed_expiry") if journal else None,
+            "timer_requested_at": journal.get("command_at") if journal else None,
         }
-        self.records[key]["status"] = "sent"
-        await self.save()
-        self.dispatch = self.hass.async_create_task(self._dispatch(
-            request_id, target, send_before, expiry, status, gate,
-            status["plan_revision"] if plan_valid else None,
-        ))
+        self.coordinator.async_set_updated_data({**data, **diagnostics})
 
-    async def _dispatch(self, request_id, target, send_before, expiry, status, gate, plan_revision):
-        result = "uncertain"
-        try:
-            if self.closed or self.state.get("paused") or dt_util.utcnow() >= send_before:
-                result = "rejected"
-            else:
-                async with asyncio.timeout(15):
-                    reply = await self.adapter.call(
-                        "early_start_timed_heat", request_id=request_id, temperature_c=target,
-                        send_before_utc=send_before.isoformat(), expires_at_utc=expiry.isoformat(),
-                        expected_zone_revision=status["zone_revision"],
-                        expected_presence_revision=status["presence_revision"], operator_gate_entity=gate,
-                        **({"expected_plan_revision": plan_revision} if plan_revision is not None else {}),
-                    )
-                if isinstance(reply, dict) and reply.get("status") in ("accepted", "rejected"):
-                    result = reply["status"]
-        except Exception:
-            await self._revoke(request_id)
+    def _preflight(self, record, revision):
+        now = dt_util.utcnow()
+        evidence = self.adapter.evidence(now, self.started)
+        sensor = reported(self.hass.states.get(self.coordinator.temperature_sensor), now, 10, self.started)
+        indoor = temperature_state_to_c(sensor)
+        if revision != self.revision or not self._allowed(evidence, now) or not number(indoor, -10, 50):
+            return None
+        window = self._window(record, now, evidence, indoor)
+        if not window:
+            return None
+        start, expiry, target = window
+        duration = timer_minutes(now, expiry)
+        if now < start or duration < 1:
+            return None
+        return now, duration, target
+
+    async def _dispatch(self, key, revision):
         async with self.lock:
-            self.state["journal"]["status"] = result
-            if result == "rejected":
-                self.state["journal"] = None
+            record = self.records.get(key)
+            if self.state.get("journal") or not record or record["status"] != "waiting":
+                return
+            preflight = self._preflight(record, revision)
+            if not preflight:
+                return
+            now, duration, target = preflight
+            journal = {
+                "request_id": str(uuid4()), "schedule_id": key,
+                "status": "prepared", "command_at": now.isoformat(),
+                "target_c": target, "requested_minutes": duration,
+            }
+            record["status"] = "sent"
+            self.state["journal"] = journal
             await self.save()
-            self.publish(f"F8_{result.upper()}")
+            preflight = self._preflight(record, revision)
+            if not preflight or preflight[2] != target:
+                self.state["journal"] = None
+                record["status"] = "skipped"
+                await self.save()
+                return
+            _, duration, target = preflight
+        try:
+            async with asyncio.timeout(15):
+                await self.adapter.timed_heat(target, duration)
+        except Exception:
+            outcome = "uncertain"
+        else:
+            outcome = "submitted"
+        async with self.lock:
+            journal["status"] = outcome
+            await self.save()
+            self._publish(outcome, journal, None)
+
+    async def acknowledge(self):
+        async with self.lock:
+            self._require_storage()
+            if not self.state.get("paused"):
+                raise HomeAssistantError("Pause Early Start before acknowledging a pending command")
+            if self.dispatch_task and not self.dispatch_task.done():
+                raise HomeAssistantError("Wait until the current Home Assistant service call returns")
+            evidence = self.adapter.evidence(dt_util.utcnow(), self.started)
+            if evidence.held:
+                raise HomeAssistantError("Confirm the room is back on its tado schedule first")
+            self.state["journal"] = None
+            self.state["legacy_unverified"] = False
+            await self.save()
+
+    def observe_training(self, collector):
+        now = dt_util.utcnow()
+        data = self.coordinator.data or {}
+        sensor = self.hass.states.get(self.coordinator.temperature_sensor)
+        climate = self.hass.states.get(self.coordinator.climate_entity)
+        at = getattr(sensor, "last_reported", None)
+        if (
+            not fresh(at, now, 10) or at < self.started
+            or sensor.attributes.get("restored")
+            or not climate or not fresh(getattr(climate, "last_reported", None), now, 10)
+            or climate.state not in ("auto", "heat")
+            or climate.attributes.get("hvac_action") != "heating"
+            or data.get("auxiliary_learning_blocked")
+            or (self.option("operator_gate_entity") and self.permission() != "off")
+        ):
+            collector.reset()
+            return None, None
+        _, rate = collector.observe(
+            at, data.get("current_temperature"), data.get("target_temperature"),
+            data.get("outdoor_temperature"), True,
+        )
+        return None, rate
 
     async def close(self):
         self.closed = True
-        if task := self.revoke():
-            await task
-        if self.dispatch:
-            await asyncio.gather(self.dispatch, return_exceptions=True)
+        self.revision += 1
+        if self.dispatch_task:
+            await asyncio.gather(self.dispatch_task, return_exceptions=True)

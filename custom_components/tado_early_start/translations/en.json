@@ -13,6 +13,9 @@
       },
       "history_retrain": {
         "name": "Retrain from history"
+      },
+      "acknowledge_timer": {
+        "name": "Acknowledge checked tado timer"
       }
     },
     "sensor": {
@@ -84,8 +87,9 @@
           "outdoor_temperature_sensor": "Outdoor temperature source (optional)",
           "history_training_enabled": "Import historical training data",
           "history_days": "Maximum Recorder lookback (days)",
-          "active_control": "Enable timed early heating",
-          "operator_gate_entity": "Vacation or block signal (on blocks heating)"
+          "operator_gate_entity": "Vacation or block signal (on blocks heating)",
+          "active_control": "Enable automatic timed heating",
+          "home_permission_entity": "Independent Home permission (on means home)"
         },
         "data_description": {
           "fallback_minutes_per_degree": "Used until the model has enough observations or a recent measured heating rate. The default is 12 minutes per °C.",
@@ -98,13 +102,13 @@
           "outdoor_temperature_sensor": "Choose any temperature sensor or weather entity, regardless of provider (for example Buienradar or yr.no). For weather entities, the integration reads the standard temperature attribute. Leave empty to train without outdoor temperature.",
           "history_training_enabled": "Learn from clean temperature rises in the selected Recorder period, even when the room did not reach its setpoint. While enabled, use the room's Retrain from history button to import this period again. Turning this off skips historical imports; live training remains available.",
           "history_days": "Maximum lookback window. Only Recorder data actually retained within this period is imported. No usable history means no historical samples; live training can still begin later.",
-          "active_control": "A running timer expires in tado even after pause or cancel."
+          "active_control": "Hijack may hold an accepted command while offline. Pause and cancel cannot undo it. In tado, verify the schedule before acknowledging an uncertain timer."
         }
       }
     },
     "error": {
-      "missing_operator_gate": "Select an available vacation or block signal.",
-      "missing_safe_contract": "This zone needs a compatible Tado Hijack service."
+      "missing_hijack": "Select a currently available Hijack heating entity.",
+      "missing_gates": "Select two different and available Home and vacation signals."
     }
   }
 }

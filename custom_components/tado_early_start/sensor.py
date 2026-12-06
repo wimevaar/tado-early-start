@@ -406,8 +406,10 @@ class NextStartProposalSensor(CoordinatorEntity[EarlyStartCoordinator], SensorEn
         attributes: dict[str, Any] = {
             "control_reason": data.get("control_reason"),
             "paused": data.get("control_paused", False),
-            "timer_expires_at": data.get("timer_expires_at"),
-            "write_state": data.get("write_state"),
+            "operator_gate_state": data.get("operator_gate_state"),
+            "timer_observed_expiry": data.get("timer_observed_expiry"),
+            "timer_requested_at": data.get("timer_requested_at"),
+            "temperature_observed_at": data.get("temperature_observed_at"),
             "last_manual_action": data.get("last_manual_action"),
             "last_manual_action_at": data.get("last_manual_action_at"),
             "last_manual_action_schedules_affected": data.get(
@@ -425,6 +427,7 @@ class NextStartProposalSensor(CoordinatorEntity[EarlyStartCoordinator], SensorEn
                 else None,
                 "proposed_start_at": schedule["proposed_start_at"].isoformat(),
                 "proposed_lead_minutes": schedule.get("proposed_lead_minutes"),
+                "execution_lead_minutes": schedule.get("execution_lead_minutes"),
                 "estimate_source": schedule.get("estimate_source"),
                 "schedule_control_reason": schedule.get("control_reason"),
                 "last_calculated_at": schedule.get("last_calculated_at"),
@@ -469,6 +472,7 @@ class CalendarLastSyncSensor(CoordinatorEntity[EarlyStartCoordinator], SensorEnt
         data = self.coordinator.data or {}
         return {
             "sync_status": data.get("calendar_sync_state", "not_configured"),
+            "fetch_status": data.get("calendar_fetch_status", "cache_only"),
             "message": data.get("calendar_sync_message", "Waiting for the first calendar check."),
             "calendar_entity": data.get("calendar_entity"),
             "event_count": data.get("calendar_event_count", 0),

@@ -16,6 +16,23 @@ integration's configuration flow in your own Home Assistant instance.
 > **HACS:** Add this repository in HACS as a custom repository of type
 > **Integration**. Inclusion in HACS's default store is a separate review process.
 
+## v0.3.0 Safe & Sound
+
+Existing entries start in observation mode after upgrade. In **Options**, choose
+independent Home permission (**on** permits heating), a vacation/block signal
+(**on** blocks heating), and explicitly enable automatic timed heating. Use a
+Tado Hijack heating entity in full cloud mode with local proxying disabled. Keep
+Hijack polling and diagnostics available. Calendar-based actions require a
+matching, fresh native Hijack week plan. Manual schedules may run without one.
+
+Early Start requests a Tado timer for at most 15 minutes before the deadline.
+The estimate can suggest a longer warm-up. Pause and Cancel stop future
+requests. Hijack can still deliver a request it previously accepted, including
+after reconnecting. Early Start never resets another override. If delivery is
+uncertain, pause the room, check tado's schedule and the pending Hijack command
+outside Early Start, then use **Acknowledge checked tado timer** before resuming.
+Dry run only calculates proposals.
+
 ## Install through HACS
 
 [![Open this repository in Home Assistant](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=wimevaar&repository=tado-early-start&category=integration)
@@ -84,15 +101,10 @@ or failed fetches.
 Only a rise from the preceding contiguous setpoint creates an early start.
 Repeated equal setpoints and falling setpoints do not. Edits or deletions update
 or remove starts that have not begun. Once an early start is running, a later
-calendar edit or deletion does not interrupt that warm-up. If the currently
-active block is edited upward by at least one climate `target_temp_step`, the
-new setpoint is sent immediately. The first fetched plan is only a baseline, so
-an initial fetch does not cause a surprise setpoint change.
+calendar edit or deletion does not interrupt that warm-up. Tado handles changes to the currently active block. Early Start reconciles future proposals.
 
-The integration sends a one-time climate setpoint when an early start begins;
-it does not send a separate restore command. It expects Tado/Hijack to resume
-the weekly plan at the next scheduled block. Confirm this behavior for your
-Tado setup, especially if you also make manual setpoint changes. A calendar is
+The integration asks Hijack to set a timed temperature once per opportunity.
+Tado controls the zone again when the timer runs out. A calendar is
 optional, so entries without one keep the manual `schedule` and `cancel`
 services.
 
@@ -150,8 +162,7 @@ explains that it is using the historical rate or fallback instead.
 When a scheduled setpoint starts, the integration records the indoor
 temperature, requested temperature, and (if configured) outdoor temperature.
 When the room sensor reaches the target, it stores the elapsed warm-up time.
-If the room misses the ready-by time, it estimates the full duration from the
-observed rise rate and remaining temperature gap, then stores that estimate.
+An incomplete warm-up supplies no duration label.
 Training data is saved across Home Assistant restarts and capped at 200 runs
 per room.
 
@@ -206,21 +217,14 @@ mode: single
 
 The automation can run before the desired time; scheduling starts as soon as
 the call is made and the integration waits until the calculated start time.
-The requested climate setpoint stays active until Tado, a user, or another
-automation changes it. The integration does not send a separate restore
-command; for a Tado weekly plan, verify that Tado/Hijack applies the next block
-as expected. Call `tado_early_start.cancel` with the room's climate entity to
+The heat request expires when its tado timer runs out unless a user or other automation supersedes it. Call `tado_early_start.cancel` with the room's climate entity to
 remove its pending schedules.
 
 For HACS default-store inclusion, follow the current HACS submission criteria
 and run its validation tools. This repository includes the Unlicense; see
 `LICENSE` for its terms.
 
-If the climate entity is off when early start begins, the integration switches
-it to heat and then sets the requested temperature. In auto mode, it only sets
-the temperature and leaves the mode unchanged. The Tado/Hijack schedule should
-apply its next setpoint at its normal block boundary; the integration does not
-force a mode or setpoint restoration at that time.
+Automatic requests require the room to be on its schedule. An off room or a room with an override is skipped.
 
 ## Limits
 
@@ -229,8 +233,6 @@ force a mode or setpoint restoration at that time.
 - Outdoor influence is learned only when the sensor has supplied enough varied
   readings during historical or scheduled warm-ups. Until then, the indoor-only
   model or fallback is used.
-- Missed-deadline runs are approximate labels based on the observed rate, so
-  they are less reliable than runs where the target was reached.
 - Heat-up time also depends on ventilation, occupancy, heating output, and
   thermal mass. The estimate is a guide. Scheduled starts are bounded by the
   maximum lead setting; the diagnostic estimate is not.

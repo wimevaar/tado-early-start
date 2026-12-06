@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from statistics import median
+from math import isfinite
 from typing import Any
 
 MIN_SAMPLES = 8
@@ -17,14 +18,20 @@ class WarmupRegression:
     weather variation it falls back to a two-feature indoor-only fit.
     """
 
-    def __init__(self, samples: list[dict[str, Any]] | None = None) -> None:
-        self.samples: list[dict[str, float | None]] = []
+    def __init__(self, samples: list[dict[str, Any]] | None = None, fallback: float = 12.0) -> None:
+        self.samples: list[dict[str, Any]] = []
+        self.fallback = fallback
+        self._validated = None
         for sample in samples or []:
             try:
                 gap = float(sample["gap_c"])
                 minutes = float(sample["minutes"])
                 outdoor = sample.get("outdoor_c")
-                self._append(gap, None if outdoor is None else float(outdoor), minutes)
+                if 0.3 <= gap <= 20 and 1 <= minutes <= 360:
+                    self._append(gap, None if outdoor is None else float(outdoor), minutes)
+                    self.samples[-1].update(
+                        {key: sample[key] for key in ("started_at", "ended_at", "source") if key in sample}
+                    )
             except (KeyError, TypeError, ValueError):
                 continue
 
@@ -40,7 +47,11 @@ class WarmupRegression:
         return True
 
     def _append(self, gap_c: float, outdoor_c: float | None, minutes: float) -> None:
-        self.samples.append({"gap_c": gap_c, "outdoor_c": outdoor_c, "minutes": minutes})
+        self._validated = None
+        self.samples.append({
+            "gap_c": gap_c, "outdoor_c": outdoor_c if outdoor_c is not None and -60 <= outdoor_c <= 65 else None,
+            "minutes": minutes,
+        })
         self.samples = self.samples[-MAX_SAMPLES:]
 
     def predict(
@@ -50,6 +61,11 @@ class WarmupRegression:
         use_weather = self.has_weather_model(outdoor_c)
         model = self._fit_model(use_weather)
         if model is None:
+            return None
+        lower, upper = model["gap_range"]
+        if not lower <= gap_c <= upper:
+            if use_weather:
+                return self.predict(gap_c, None, max_minutes)
             return None
         if use_weather:
             features = [1.0, gap_c, self._weather_load(gap_c, float(outdoor_c))]
@@ -69,6 +85,8 @@ class WarmupRegression:
         use_weather = self.has_weather_model(outdoor_c)
         model = self._fit_model(use_weather)
         result: dict[str, Any] = {
+            "holdout_mae": model.get("holdout_mae") if model else None,
+            "holdout_count": model.get("holdout_count", 0) if model else 0,
             "status": "ready" if model is not None else "insufficient_data",
             "model_type": "weather_interaction" if use_weather else "indoor_gap",
             "sample_count": self.sample_count,
@@ -250,12 +268,74 @@ class WarmupRegression:
         return result
 
     def _fit_model(self, use_weather: bool) -> dict[str, Any] | None:
-        """Fit the same monotonic model used by predictions."""
-        valid = [sample for sample in self.samples if sample["gap_c"] is not None]
+        if self._validated is None:
+            self._validated = self._validate_models()
+        return self._validated.get(use_weather)
+
+    def _evaluate_fit(self, model, gap, outdoor):
+        features = [1.0, gap]
+        if len(model["coefficients"]) == 3:
+            features.append(self._weather_load(gap, outdoor))
+        return sum(coefficient * feature for coefficient, feature in zip(model["coefficients"], features)) + model["residual_correction"]
+
+    def _validate_models(self):
+        groups = {}
+        for sample in self.samples:
+            if isinstance(sample.get("ended_at"), str):
+                groups.setdefault(sample["ended_at"][:10], []).append(sample)
+        dates = sorted(groups)
+        if len(dates) < 4:
+            return {}
+        cut = len(dates) - 2
+        while cut > 0 and sum(len(groups[day]) for day in dates[cut:]) < 4:
+            cut -= 1
+        train = [sample for day in dates[:cut] for sample in groups[day]]
+        test = [sample for day in dates[cut:] for sample in groups[day]]
+        if len(train) < 8 or len(test) < 4:
+            return {}
+        selected = {}
+        simpler = None
+        for weather in (False, True):
+            training = [row for row in train if not weather or row["outdoor_c"] is not None]
+            testing = [row for row in test if not weather or row["outdoor_c"] is not None]
+            if len(training) < 8 or len(testing) < 4 or len({row["ended_at"][:10] for row in testing}) < 2:
+                continue
+            fitted = self._fit(training, weather)
+            if fitted is None:
+                continue
+            errors, baseline_errors = [], []
+            for row in testing:
+                gap, outdoor, minutes = row["gap_c"], row["outdoor_c"], row["minutes"]
+                predicted = self._evaluate_fit(fitted, gap, outdoor)
+                if not isfinite(predicted) or predicted <= 0:
+                    break
+                baseline = self._evaluate_fit(simpler, gap, outdoor) if simpler else gap * self.fallback
+                errors.append(abs(minutes - predicted))
+                baseline_errors.append(abs(minutes - baseline))
+            if len(errors) != len(testing):
+                continue
+            mae = sum(errors) / len(errors)
+            baseline_mae = sum(baseline_errors) / len(baseline_errors)
+            if mae > 20 or mae > 0.9 * baseline_mae:
+                continue
+            qualified = [row for row in self.samples if not weather or row["outdoor_c"] is not None]
+            final = self._fit(qualified, weather)
+            if final is None:
+                continue
+            final["holdout_mae"] = mae
+            final["holdout_count"] = len(testing)
+            selected[weather] = final
+            if not weather:
+                simpler = fitted
+        return selected
+
+    def _fit(self, valid, use_weather):
+        """Fit a monotonic model on caller-provided observations."""
         if len(valid) < MIN_SAMPLES:
             return None
         weather_samples = [sample for sample in valid if sample["outdoor_c"] is not None]
-        if use_weather and not self._supports_weather_model():
+        outdoors = [row["outdoor_c"] for row in weather_samples]
+        if use_weather and (len(outdoors) < MIN_SAMPLES or max(outdoors) - min(outdoors) < 3):
             return None
         training = weather_samples if use_weather else valid
         if len(training) < MIN_SAMPLES:
@@ -298,7 +378,15 @@ class WarmupRegression:
         ]
         mae = sum(abs(error) for error in errors) / len(errors)
         rmse = (sum(error * error for error in errors) / len(errors)) ** 0.5
+        gap_range = min(row["gap_c"] for row in training), max(row["gap_c"] for row in training)
+        outdoor_range = (min(outdoors), max(outdoors)) if use_weather else None
+        min_features = [1, gap_range[0]]
+        if use_weather:
+            min_features.append(self._weather_load(gap_range[0], outdoor_range[1]))
+        if sum(coefficient * feature for coefficient, feature in zip(coefficients, min_features)) + correction <= 0:
+            return None
         return {
+            "gap_range": gap_range, "outdoor_range": outdoor_range,
             "training": training,
             "coefficients": coefficients,
             "residual_correction": correction,
@@ -308,17 +396,12 @@ class WarmupRegression:
 
     def has_weather_model(self, outdoor_c: float | None) -> bool:
         """Whether the available training set supports an outdoor-temperature fit."""
-        return outdoor_c is not None and self._supports_weather_model()
+        model = self._fit_model(True)
+        return bool(model and outdoor_c is not None and model["outdoor_range"][0] <= outdoor_c <= model["outdoor_range"][1])
 
     def _supports_weather_model(self) -> bool:
         """Whether enough outdoor samples span the range needed for weather fitting."""
-        samples = [sample for sample in self.samples if sample["outdoor_c"] is not None]
-        return (
-            len(samples) >= MIN_SAMPLES
-            and max(float(sample["outdoor_c"]) for sample in samples)
-            - min(float(sample["outdoor_c"]) for sample in samples)
-            >= 3.0
-        )
+        return self._fit_model(True) is not None
 
     @staticmethod
     def _weather_load(gap_c: float, outdoor_c: float) -> float:

@@ -28,6 +28,7 @@ async def async_setup_entry(
             SynchronizeCalendarButton(hass, entry, entry_data),
             CancelPlannedStartButton(entry, entry_data),
             HistoryRetrainButton(entry, entry_data),
+            AcknowledgeTimerButton(entry, entry_data),
         ]
     )
 
@@ -40,7 +41,7 @@ async def _recalculate_pending_schedules(
     if refresh_measurements:
         await coordinator.async_refresh()
     room = entry_data["room"]
-    await room.evaluate(dispatch=False)
+    await room.evaluate()
     pending = sum(record["status"] == "waiting" for record in room.records.values())
     if (coordinator.data or {}).get("current_temperature") is None:
         return dt_util.utcnow(), 0, pending
@@ -148,6 +149,22 @@ class CancelPlannedStartButton(RoomActionButton):
         """Cancel waiting starts without changing a currently running Tado setpoint."""
         count = await self._entry_data["room"].cancel()
         self._publish_action("cancelled" if count else "nothing_to_cancel", dt_util.utcnow(), count)
+
+
+class AcknowledgeTimerButton(RoomActionButton):
+    """Clear uncertainty after an operator has inspected the tado zone."""
+
+    entity_description = ButtonEntityDescription(
+        key="acknowledge_timer", translation_key="acknowledge_timer",
+        icon="mdi:check-decagram-outline", entity_category=EntityCategory.CONFIG,
+    )
+
+    def __init__(self, entry, entry_data):
+        super().__init__(entry, entry_data, "acknowledge_timer")
+
+    async def async_press(self):
+        await self._entry_data["room"].acknowledge()
+        self._publish_action("timer_acknowledged", dt_util.utcnow(), 0)
 
 
 class HistoryRetrainButton(ButtonEntity):

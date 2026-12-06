@@ -5,11 +5,10 @@ from dataclasses import replace
 import logging
 
 from homeassistant.util import dt as dt_util
-from homeassistant.helpers import entity_registry as er
 
 from .calendar_logic import CalendarEvent, find_rising_transitions, parse_event
-from .const import CONF_CALENDAR_ENTITY
-from .hijack_adapter import fresh, stamp
+from .const import CONF_CALENDAR_ENTITY, DOMAIN
+from .hijack_adapter import fresh, hijack_room_entities, stamp
 from .native_plan import expand_plan, rises
 
 _LOGGER = logging.getLogger(__name__)
@@ -26,12 +25,12 @@ async def async_update_calendar(hass, entry, entry_data, *, force_refresh=False)
         return
     entry_data["calendar_reading"] = True
     try:
-        await _update(hass, entry_data, entry_data["calendar_entity"])
+        await _update(hass, entry_data, entry_data["calendar_entity"], force_refresh)
     finally:
         entry_data["calendar_reading"] = False
 
 
-async def _update(hass, entry_data, entity_id):
+async def _update(hass, entry_data, entity_id, force_refresh):
     room = entry_data["room"]
     now = dt_util.utcnow()
     thermostat = room.coordinator
@@ -41,16 +40,8 @@ async def _update(hass, entry_data, entity_id):
     events = None
     native = None
     native_stamp = None
-    registry = er.async_get(hass)
-    climate = room.adapter.registry_entry
-    native_ids = []
-    if climate and climate.platform == "tado_hijack" and climate.device_id:
-        native_ids = [
-            entity.entity_id for entity in er.async_entries_for_device(registry, climate.device_id)
-            if entity.domain == "calendar" and entity.platform == "tado_hijack"
-            and entity.config_entry_id == climate.config_entry_id
-        ]
-    native_id = native_ids[0] if len(native_ids) == 1 else None
+    native_entries = hijack_room_entities(hass, room.coordinator.climate_entity, "calendar", "zone_plan")
+    native_id = native_entries[0].entity_id if len(native_entries) == 1 else None
     if native_id and (native_state := hass.states.get(native_id)) and native_state.state not in ("unknown", "unavailable"):
         native_stamp = stamp(native_state.attributes.get("updated_at"))
         if fresh(native_stamp, now, 1440):
@@ -58,6 +49,10 @@ async def _update(hass, entry_data, entity_id):
                 native = expand_plan(native_state.attributes, now, dt_util.get_time_zone(hass.config.time_zone))
             except ValueError:
                 _LOGGER.debug("Native plan for %s is incomplete", native_id)
+    budget = hass.data[DOMAIN]["refresh_budget"]
+    fetch_status = await budget.refresh(
+        room, hass.states.get(native_id) if native_id else None, force=force_refresh
+    ) if entity_id else "cache_only"
     if entity_id and entity_id == native_id:
         if native is None:
             status = "stale" if native_stamp else "invalid_events"
@@ -111,11 +106,10 @@ async def _update(hass, entry_data, entity_id):
         if room.closed:
             return
         room.native_plan = native or []
+        room.native_calendar_id = native_id
+        room.native_rises = {(block.start, block.temperature) for block in rises(native or [], now)} if events is not None else set()
+        room.calendar_revision = state.last_updated if state and events is not None else None
         room.native_stamp = native_stamp if native is not None else None
-        room.native_rises = {
-            (block.start, block.temperature) for block in rises(native or [], now)
-        } if events is not None else set()
-        room.calendar_valid = events is not None
         if events is not None or not entity_id:
             events = events or []
             native_rises = rises(native or [], now)
@@ -151,6 +145,7 @@ async def _update(hass, entry_data, entity_id):
             **(thermostat.data or {}),
             "calendar_last_sync": room.state.get("calendar_last_sync") or entry_data["calendar_last_sync"],
             "calendar_sync_state": status,
+            "calendar_fetch_status": fetch_status,
             "calendar_sync_message": message,
             "calendar_next_target_temperature": target.temperature if target else None,
             "calendar_next_target_start": target.start.isoformat() if target else None,
