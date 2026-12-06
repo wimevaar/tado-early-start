@@ -22,7 +22,8 @@ Requires Home Assistant 2026.8 or newer for the supported Hijack setup.
 
 Enable automatic heating per room in **Options**. Early Start detects tado
 Home/Away through Hijack. If those signals are unavailable, select one fallback
-presence entity. A vacation block is optional. Automatic heating requires one
+presence entity. An optional heating-permission switch must be on to allow
+automatic heating. Automatic heating requires one
 enabled Hijack home with unambiguous climate entity names. Calendar starts
 require a matching fresh native weekly plan. Manual schedules can work without one.
 
