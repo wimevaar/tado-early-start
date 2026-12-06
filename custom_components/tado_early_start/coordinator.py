@@ -38,7 +38,9 @@ def temperature_state_to_c(state: State | None) -> float | None:
     if state is None:
         return None
     attributes = state.attributes
-    if state.domain == "weather":
+    # Recorder may return a LazyState, which exposes entity_id but does not
+    # implement State.domain. Use the stable entity ID to support both.
+    if state.entity_id.startswith("weather."):
         value = attributes.get("temperature")
         unit = attributes.get(
             "temperature_unit",
