@@ -33,6 +33,8 @@ room settings, schedules, and learned model are stored separately in Home
 Assistant's storage and are not reset by a code update. Release 0.2.5 adds saved
 historical heating-rate measurements and automatically reprocesses Recorder
 data once after upgrading. Release 0.2.6 refines which clean rises are accepted.
+Release 0.2.8 shows the integration under Integrations, keeps a durable last
+calendar-sync timestamp, and explains the warm-up equation in plain language.
 You can also use the room's **Retrain from history** button to repeat the import
 for the configured lookback period. It replaces imported rate measurements
 without deleting live or completed warm-up samples.
@@ -70,9 +72,10 @@ including blocks that cross midnight. All-day events, ambiguous overlapping
 JSON blocks, invalid local times during daylight-saving changes, and events
 without a valid temperature cannot be used. If any returned event is invalid,
 the integration keeps existing pending schedules rather than guessing across
-incomplete data. The
-**Calendar sync** diagnostic sensor reports unavailable calendars, unrecognized
-events, failed fetches, and the last successful fetch time.
+incomplete data. The **Calendar last sync** timestamp sensor shows when the
+calendar was last read and reconciled successfully. Its `sync_status` and
+`message` attributes explain the latest result, including unrecognized events
+or failed fetches.
 
 Only a rise from the preceding contiguous setpoint creates an early start.
 Repeated equal setpoints and falling setpoints do not. Edits or deletions update
@@ -118,14 +121,20 @@ selected HA calendar, but the weekly plan must already be available there.
 
 The integration creates an **Estimated heat-up time** sensor for each room.
 Its attributes show the estimate source and the number of learned warm-up
-observations. It also creates a **Warm-up model** diagnostic sensor. Its state
-shows the active equation, such as `y = clamp(0, 60, 2.4 + 8.1 × ΔT + 1.7)`,
-where `ΔT` is the target-to-current indoor temperature gap in °C.
-When enough varied outdoor readings are available, the equation includes a
-cold-weather interaction term. Attributes show the coefficients, sample count,
-and in-sample MAE/RMSE; those error values describe fit to training data, not
-performance on unseen warm-ups. Before eight samples, the sensor reports how
-many are needed.
+observations. The **Warm-up model** diagnostic sensor shows the model equation
+and explains it in its attributes: `y` is predicted minutes before the cap,
+`ΔT` is target temperature minus room temperature in °C, and `T_out` is outdoor
+temperature in °C. For a historical heating-rate model, the minutes-per-degree
+coefficient is the reciprocal of the median learned rate. The explanation also
+states which estimator currently supplies the live value; for example, it can
+say that no preheat is needed because the room is already at its target.
+
+When enough varied outdoor readings are available, the regression equation
+includes a cold-weather interaction term. The attributes show what each
+coefficient contributes, the number and range of training samples, and the
+in-sample MAE/RMSE. Those error values describe fit to training data, not
+performance on unseen warm-ups. Before eight regression samples, the sensor
+explains that it is using the historical rate or fallback instead.
 
 ## How it learns
 
