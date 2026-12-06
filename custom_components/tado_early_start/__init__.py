@@ -124,6 +124,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             schedule.get("status") == "waiting"
             or (schedule.get("status") == "running" and started_at is not None)
             or schedule.get("status") == "dry_run"
+            or schedule.get("status") == "cancelled"
             or (schedule.get("status") == "dry_run_complete" and finished_at is not None)
         ):
             schedule["ready_at"] = ready_at
