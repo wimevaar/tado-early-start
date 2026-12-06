@@ -15,6 +15,20 @@ from .native_plan import expand_plan, rises
 _LOGGER = logging.getLogger(__name__)
 
 
+def native_plan_diagnostic(native_stamp, now, parse_error):
+    """Separate an old or undated cache from a current plan parse failure."""
+    if native_stamp is None or not fresh(native_stamp, now, 1440):
+        return (
+            "stale",
+            "The Hijack weekly plan is missing a valid update timestamp or is older than 24 hours.",
+        )
+    return (
+        "invalid_native_plan",
+        "The Hijack weekly plan was updated recently but could not be parsed: "
+        f"{parse_error or 'invalid plan structure'}.",
+    )
+
+
 def configured_calendar(entry):
     return entry.options.get(CONF_CALENDAR_ENTITY, entry.data.get(CONF_CALENDAR_ENTITY))
 
@@ -41,6 +55,8 @@ async def _update(hass, entry_data, entity_id, force_refresh):
     events = None
     native = None
     native_stamp = None
+    native_parse_error = None
+    native_state = None
     native_entries = hijack_room_entities(hass, room.coordinator.climate_entity, "calendar", "zone_plan")
     native_id = native_entries[0].entity_id if len(native_entries) == 1 else None
     if native_id and (native_state := hass.states.get(native_id)) and native_state.state not in ("unknown", "unavailable"):
@@ -48,16 +64,20 @@ async def _update(hass, entry_data, entity_id, force_refresh):
         if fresh(native_stamp, now, 1440):
             try:
                 native = expand_plan(native_state.attributes, now, dt_util.get_time_zone(hass.config.time_zone))
-            except ValueError:
-                _LOGGER.debug("Native plan for %s is incomplete", native_id)
+            except ValueError as err:
+                native_parse_error = str(err)
+                _LOGGER.warning("Could not parse current Hijack plan %s: %s", native_id, err)
     budget = hass.data[DOMAIN]["refresh_budget"]
     fetch_status = await budget.refresh(
         room, hass.states.get(native_id) if native_id else None, force=force_refresh
     ) if entity_id else "cache_only"
     if entity_id and entity_id == native_id:
         if native is None:
-            status = "stale" if native_stamp else "invalid_events"
-            message = "A complete, current native plan is required."
+            if native_state is None or native_state.state in ("unknown", "unavailable"):
+                status = "unavailable"
+                message = "The Hijack weekly-plan calendar is unavailable."
+            else:
+                status, message = native_plan_diagnostic(native_stamp, now, native_parse_error)
         else:
             events = [CalendarEvent(block.start, block.end, block.temperature) for block in native if block.temperature is not None]
             status = "ok"
