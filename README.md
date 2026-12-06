@@ -26,6 +26,13 @@ presence entity. A vacation block is optional. Automatic heating requires one
 enabled Hijack home with unambiguous climate entity names. Calendar starts
 require a matching fresh native weekly plan. Manual schedules can work without one.
 
+## v0.3.0.1
+
+Accept Hijack's valid `22:00–00:00` final daily block as ending at midnight,
+report stale calendar data separately from a current plan that fails parsing,
+and allow an explicit **Synchronize Calendar** request to refresh a stale plan
+even when automatic refresh is disabled. The normal refresh budget still applies.
+
 The learned estimate and configured maximum determine when heating starts.
 Early Start requests a relative tado timer. On Away during the planned warm-up,
 Early Start requests the regular schedule immediately by default. Choose **Let
@@ -71,8 +78,11 @@ its status and processing progress. All model temperatures are converted to °C
 internally.
 
 For scheduled early starts, select the room's native Hijack weekly-plan calendar.
-Early Start reads the cached plan. To permit additional plan reads, also select
-the matching room **Fetch Weekly Plan** button and enable **Allow plan refresh**.
+Early Start reads the cached plan when its timestamp is within 24 hours. To let
+**Synchronize Calendar** fetch a stale plan on request, also select the matching
+room **Fetch Weekly Plan** button. Automatic refresh remains separately
+optional; enable it only if you want scheduled plan fetches. Manual sync can
+discover the matching room button if none was selected.
 The refresh budget permits at most four requests per tado home in 24 hours and
 at least one hour between attempts on the same button. The calendar timestamp
 shows when Hijack actually updated its cache.
