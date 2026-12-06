@@ -75,9 +75,11 @@ Each room also has buttons to calculate the next proposed start time from fresh
 room readings, synchronize the selected Tado Hijack calendar now, and cancel
 pending starts for that room. **Calculate start time now** only updates the
 proposal; the normal schedule processing controls Tado when the proposed time
-arrives. **Synchronize calendar now** presses the selected Fetch Weekly Plan
-button and reads the calendar immediately, except in dry run, where it reads
-the available calendar without pressing the button. **Cancel planned starts**
+arrives. **Synchronize calendar now** can press the selected Fetch Weekly Plan
+button to refresh a stale plan and reads the calendar immediately, even when
+automatic refresh is disabled; when no button is selected, Early Start discovers
+the matching Hijack button for this room. Dry run reads the available calendar
+without pressing the button. **Cancel planned starts**
 removes all waiting starts for the room without changing a setpoint that is
 already active. Calendar-derived cancellations remain in effect until that
 calendar event changes or is removed.
