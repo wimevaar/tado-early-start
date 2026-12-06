@@ -182,12 +182,16 @@ class CancelPlannedStartButton(RoomActionButton):
         """Cancel waiting starts without changing a currently running Tado setpoint."""
         schedules = self._entry_data["schedules"]
         pending = [
-            schedule_id
+            (schedule_id, schedule)
             for schedule_id, schedule in schedules.items()
             if schedule.get("status") in {"waiting", "dry_run"}
         ]
-        for schedule_id in pending:
-            schedules.pop(schedule_id, None)
+        for schedule_id, schedule in pending:
+            if schedule.get("schedule_source") in {"calendar", "calendar_change"}:
+                # Keep a tombstone so calendar polling does not recreate this start.
+                schedule["status"] = "cancelled"
+            else:
+                schedules.pop(schedule_id, None)
         if pending:
             await self._entry_data["store"].async_save(
                 self._entry_data["serialize_schedules"](schedules)
