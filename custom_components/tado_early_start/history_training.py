@@ -38,7 +38,7 @@ async def run_import(hass, data, days):
         "climate": coordinator.climate_entity, "indoor": coordinator.temperature_sensor,
         "outdoor": coordinator.outdoor_temperature_sensor, "aux": coordinator.auxiliary_heating_entity,
     }
-    ids["vacation"] = room.option("operator_gate_entity")
+    ids["permission"] = room.option("operator_gate_entity")
     sources = {entity_id: kind for kind, entity_id in ids.items() if entity_id}
     end = dt_util.utcnow()
     days = min(90, max(1, int(days)))
@@ -84,7 +84,7 @@ async def run_import(hass, data, days):
                         collector.reset()
                     if state.attributes.get("hvac_action") != "heating":
                         collector.reset()
-                if kind == "vacation" and state.state != "off":
+                if kind == "permission" and state.state != "on":
                     collector.reset()
                 if kind != "indoor" or at < start:
                     continue
@@ -92,7 +92,7 @@ async def run_import(hass, data, days):
                 heating = bool(
                     climate and at - climate_at <= timedelta(minutes=10)
                     and climate.state == "auto"
-                    and (not ids["vacation"] or ("vacation" in last and last["vacation"][1].state == "off"))
+                    and (not ids["permission"] or ("permission" in last and last["permission"][1].state == "on"))
                     and climate.attributes.get("hvac_action") == "heating"
                     and (not ids["aux"] or (auxiliary_since is not None and at - auxiliary_since >= timedelta(minutes=10)))
                 )
@@ -126,7 +126,7 @@ async def run_import(hass, data, days):
 
 
 def events_missing(seen, ids):
-    required = {"indoor", "climate"} | {key for key in ("aux", "vacation") if ids[key]}
+    required = {"indoor", "climate"} | {key for key in ("aux", "permission") if ids[key]}
     return bool(seen and required - seen)
 
 
