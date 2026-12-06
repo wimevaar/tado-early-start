@@ -25,7 +25,7 @@
           "observation": "Observatie",
           "paused": "Gepauzeerd",
           "dry_run": "Proefmodus",
-          "vacation_blocked": "Vakantie of vrijgave onbekend",
+          "vacation_blocked": "Verwarmingsvrijgave uit, onbekend of verouderd",
           "home_unconfirmed": "Thuis niet bevestigd",
           "storage_unavailable": "Opslag niet beschikbaar",
           "unsupported_hijack_route": "Hijack-cloudroute of actie niet beschikbaar",
@@ -112,7 +112,7 @@
           "outdoor_temperature_sensor": "Bron voor buitentemperatuur (optioneel)",
           "history_training_enabled": "Historische trainingsgegevens importeren",
           "history_days": "Maximale Recorder-terugkijkperiode (dagen)",
-          "operator_gate_entity": "Vakantie- of blokkeersignaal (aan blokkeert verwarming)",
+          "operator_gate_entity": "Verwarmingsvrijgave (aan = verwarmen toegestaan)",
           "active_control": "Automatische tijdelijke verwarming inschakelen",
           "enable_plan_refresh": "Automatisch weekplan verversen",
           "presence_entity": "Alternatieve aanwezigheidsentiteit",
@@ -131,7 +131,8 @@
           "history_training_enabled": "Leer van schone temperatuurstijgingen in de gekozen Recorder-periode, ook als de kamer de setpoint niet haalt. Zolang dit aanstaat kun je met Opnieuw trainen uit historie de periode opnieuw importeren. Zet dit uit om historische import over te slaan; live training blijft beschikbaar.",
           "history_days": "Maximale terugkijkperiode. Alleen Recorder-data die in deze periode werkelijk bewaard is, wordt geïmporteerd. Zonder bruikbare historie zijn er geen historische voorbeelden; live training kan later wel beginnen.",
           "active_control": "Gebruikt de ingestelde maximale opwarmtijd en vertrekactie.",
-          "presence_entity": "Gebruikt wanneer tado-aanwezigheid onbekend is. Home of aan betekent thuis."
+          "presence_entity": "Gebruikt wanneer tado-aanwezigheid onbekend is. Home of aan betekent thuis.",
+          "operator_gate_entity": "Verwarmen en trainen mag alleen als deze entiteit aan staat. Uit of niet beschikbaar blokkeert beide; automatische verwarming vereist ook een actuele status."
         }
       }
     },
