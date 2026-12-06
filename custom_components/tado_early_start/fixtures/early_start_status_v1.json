@@ -1,0 +1,31 @@
+{
+  "contract": 1,
+  "entity_id": "climate.test_room",
+  "config_entry_id": "fixture-entry",
+  "zone_id": "zone-1",
+  "generation": "X",
+  "direct_cloud_route": true,
+  "effective_presence": "HOME",
+  "zone_mode": "SCHEDULE",
+  "off": false,
+  "window_open": false,
+  "scheduled_target_c": 18,
+  "effective_target_c": 18,
+  "overlay": null,
+  "observed_at": {
+    "presence": "2026-12-06T12:00:00Z",
+    "zone": "2026-12-06T12:00:00Z"
+  },
+  "presence_revision": 4,
+  "zone_revision": 8,
+  "plan_revision": 2,
+  "queue": {
+    "pending": false,
+    "active": false,
+    "recovery": false
+  },
+  "budget": {
+    "status": "available",
+    "plan_reads": "available"
+  }
+}
