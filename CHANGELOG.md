@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.0.2
+
+- Treat the configured heating-permission switch as an allow signal: on permits automatic heating and training; off or unknown blocks both.
+- Clarify the option label and description in English and Dutch.
+
 ## 0.3.0 · Safe & Sound
 
 - Use Hijack's existing timer with automatic tado presence and an optional fallback.
