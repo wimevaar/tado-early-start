@@ -23,9 +23,18 @@ class RefreshBudget:
         now = dt_util.utcnow()
         button = room.option(CONF_CALENDAR_REFRESH_BUTTON)
         source = room.adapter.registry_entry
-        if not source or not button or not room.option("enable_plan_refresh", False):
+        # Automatic plan refresh is opt-in. An explicit Synchronize Calendar
+        # action may still fetch a stale plan, subject to the same validated
+        # Hijack route, quota, and durable cooldown checks below.
+        if not source or (not force and not room.option("enable_plan_refresh", False)):
             return "cache_only"
         if room.closed or room.state.get("paused") or room.option(CONF_DRY_RUN, False):
+            return "cache_only"
+        if not button and force:
+            buttons = hijack_room_entities(self.hass, source.entity_id, "button", "refresh_zone_plan")
+            if len(buttons) == 1:
+                button = buttons[0].entity_id
+        if not button:
             return "cache_only"
         source_plan = stamp(plan_state.attributes.get("updated_at")) if plan_state else None
         source_key = (source.config_entry_id, button)
