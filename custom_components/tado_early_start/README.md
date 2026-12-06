@@ -47,12 +47,21 @@ Home Assistant Recorder and tries to identify prior heating cycles and target
 crossings. Only cycles with enough recorded state changes can be reconstructed;
 history removed by Recorder's retention policy is unavailable.
 
+The **Estimated heat-up time** sensor reports the expected time to the next
+valid calendar target when one is available, otherwise to the current Tado
+target. This estimate is not capped by the maximum preheat setting; that setting
+only limits how early scheduled heating starts.
+
+The **Warm-up model** sensor keeps showing the fitted equation even when the
+current target is already reached. It separates the learned equation from the
+current estimate status.
+
 After eight valid warm-up observations, it fits a small ridge regression in
 plain Python. The base model predicts duration from the indoor-to-target gap.
 Once there are at least eight runs with outdoor readings spanning at least
 3 °C, the model also uses a cold-weather interaction with the indoor-to-target
-gap. No external machine-learning package is required. Predictions are capped
-at the configured maximum lead time.
+gap. No external machine-learning package is required. The maximum lead setting
+caps scheduled start times, not the Estimated heat-up time sensor.
 
 Until there are enough training observations, it falls back to the recent
 observed heating rate, then to the configurable default (12 minutes per °C by
@@ -106,4 +115,5 @@ the temperature and leaves the mode unchanged.
 - Missed-deadline runs are approximate labels based on the observed rate, so
   they are less reliable than runs where the target was reached.
 - Heat-up time also depends on ventilation, occupancy, heating output, and
-  thermal mass. The estimate is a guide, bounded by the maximum lead setting.
+  thermal mass. The estimate is a guide. Scheduled starts are bounded by the
+  maximum lead setting; the diagnostic estimate is not.
