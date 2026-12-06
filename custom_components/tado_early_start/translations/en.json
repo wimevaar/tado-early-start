@@ -2,6 +2,15 @@
   "title": "tado Early Start",
   "entity": {
     "button": {
+      "calculate_start_time": {
+        "name": "Calculate start time now"
+      },
+      "synchronize_calendar": {
+        "name": "Synchronize calendar now"
+      },
+      "cancel_planned_start": {
+        "name": "Cancel planned start"
+      },
       "history_retrain": {
         "name": "Retrain from history"
       }
