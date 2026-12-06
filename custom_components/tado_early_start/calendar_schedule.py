@@ -40,7 +40,11 @@ def configured_calendar(entry: ConfigEntry) -> str | None:
 
 
 async def async_update_calendar(
-    hass: HomeAssistant, entry: ConfigEntry, entry_data: dict[str, Any]
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    entry_data: dict[str, Any],
+    *,
+    force_refresh: bool = False,
 ) -> None:
     """Refresh a selected Tado plan when due, then reconcile calendar schedules."""
     # Config-entry option changes reload this entry. Using the setup snapshot
@@ -54,14 +58,20 @@ async def async_update_calendar(
         # Dry run must not invoke even the Tado Hijack fetch button. It can still
         # read the already available HA calendar events to calculate proposals.
         if not entry_data["dry_run"]:
-            await async_refresh_plan_if_due(hass, entry, entry_data)
+            await async_refresh_plan_if_due(
+                hass, entry, entry_data, force=force_refresh
+            )
     await async_sync_calendar_schedules(
         hass, calendar_entity, entry_data["coordinator"], entry_data
     )
 
 
 async def async_refresh_plan_if_due(
-    hass: HomeAssistant, entry: ConfigEntry, entry_data: dict[str, Any]
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    entry_data: dict[str, Any],
+    *,
+    force: bool = False,
 ) -> None:
     """Press the selected room's Tado Hijack fetch button when due."""
     button_entity = entry.options.get(
@@ -98,7 +108,8 @@ async def async_refresh_plan_if_due(
         ),
     )
     if (
-        last_attempt is not None
+        not force
+        and last_attempt is not None
         and saved.get("button_entity") == button_entity
         and saved.get("calendar_entity") == calendar_entity
         and now - last_attempt < timedelta(minutes=refresh_interval)
@@ -110,7 +121,7 @@ async def async_refresh_plan_if_due(
         "button_refresh_attempts", {}
     )
     shared_attempt = recent_attempts.get(button_entity)
-    if shared_attempt is not None and now - shared_attempt < timedelta(
+    if not force and shared_attempt is not None and now - shared_attempt < timedelta(
         minutes=refresh_interval
     ):
         await store.async_save(
