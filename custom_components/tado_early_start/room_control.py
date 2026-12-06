@@ -200,7 +200,7 @@ class Room:
             self._active() and not self.closed and not self.storage_failed
             and not self.state.get("paused") and not self.option(CONF_DRY_RUN, False)
             and not self._clock_behind(now)
-            and (not self.option("operator_gate_entity") or self._signal("operator_gate_entity", "off", now))
+            and (not self.option("operator_gate_entity") or self._signal("operator_gate_entity", "on", now))
             and evidence.supported and evidence.route_ready and self._presence(evidence, now) is True
             and not evidence.held and evidence.quota
             and sum(
@@ -345,7 +345,7 @@ class Room:
             return "observation"
         if self._clock_behind(now):
             return "clock_behind"
-        if self.option("operator_gate_entity") and not self._signal("operator_gate_entity", "off", now):
+        if self.option("operator_gate_entity") and not self._signal("operator_gate_entity", "on", now):
             return "vacation_blocked"
         presence = self._presence(evidence, now)
         if presence is False:
@@ -428,7 +428,10 @@ class Room:
             or climate.state not in ("auto", "heat")
             or climate.attributes.get("hvac_action") != "heating"
             or data.get("auxiliary_learning_blocked")
-            or (self.option("operator_gate_entity") and self.permission() != "off")
+            or (
+                self.option("operator_gate_entity")
+                and not self._signal("operator_gate_entity", "on", now)
+            )
         ):
             collector.reset()
             return None, None
