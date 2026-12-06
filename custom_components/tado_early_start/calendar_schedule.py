@@ -331,6 +331,13 @@ async def async_sync_calendar_schedules(
             target_temperature, UnitOfTemperature.CELSIUS, configured_temperature_unit
         )
         existing = schedules.get(schedule_id)
+        if (
+            existing is not None
+            and existing.get("status") == "cancelled"
+            and existing.get("target_temperature") != target_temperature
+        ):
+            schedules.pop(schedule_id)
+            existing = None
         if existing is not None and existing.get("status") not in {
             "waiting",
             "dry_run",
@@ -455,7 +462,8 @@ async def _remove_pending_calendar_schedules(
     for schedule_id, schedule in list(schedules.items()):
         if (
             schedule.get("schedule_source") in {"calendar", "calendar_change"}
-            and schedule.get("status") in {"waiting", "dry_run", "dry_run_complete"}
+            and schedule.get("status")
+            in {"waiting", "dry_run", "dry_run_complete", "cancelled"}
             and (calendar_entity is None or schedule.get("calendar_entity") != calendar_entity)
         ):
             schedules.pop(schedule_id)
