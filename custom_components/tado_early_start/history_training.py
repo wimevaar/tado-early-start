@@ -137,7 +137,8 @@ async def async_import_history(
     auxiliary_off_since: datetime | None = None
     episode: dict[str, float | datetime | None] | None = None
     previous_heating = False
-    previous_rate_observation: tuple[datetime, float, float | None, bool] | None = None
+    rate_observations: list[tuple[datetime, float, float | None]] = []
+    last_rate_sample_at: datetime | None = None
     interval_had_auxiliary_heat = False
     interval_had_target_change = False
     new_samples = 0
@@ -161,6 +162,8 @@ async def async_import_history(
                 if auxiliary_heating_active:
                     auxiliary_off_since = None
                     interval_had_auxiliary_heat = True
+                    rate_observations.clear()
+                    last_rate_sample_at = None
                 elif auxiliary_entity:
                     auxiliary_off_since = timestamp
             elif entity_id == climate_entity:
@@ -177,6 +180,8 @@ async def async_import_history(
             )
             if target_changed:
                 interval_had_target_change = True
+                rate_observations.clear()
+                last_rate_sample_at = None
 
             if auxiliary_entity is None:
                 auxiliary_blocks_learning = False
@@ -191,54 +196,65 @@ async def async_import_history(
                     < timedelta(minutes=AUXILIARY_HEATING_COOLDOWN_MINUTES)
                 )
 
-            # A useful heating-rate measurement does not need to reach the
-            # setpoint. Keep each clean rising interval before any auxiliary
-            # heater activation, and discard intervals that cross a target edit.
+            # Compare readings over a wider window. Some room sensors update
+            # every few minutes in 0.01 C steps, so a single pair is usually
+            # too small to distinguish warming from sensor precision.
             if entity_id == indoor_entity:
                 if current_temp is None:
-                    previous_rate_observation = None
+                    rate_observations.clear()
+                    last_rate_sample_at = None
                 else:
                     observation_allowed = (
                         heating
                         and not auxiliary_blocks_learning
                     )
-                    if (
-                        previous_rate_observation is not None
-                        and not was_baseline
-                        and previous_rate_observation[0] >= start_time
-                    ):
-                        previous_time, previous_temp, previous_target, was_allowed = (
-                            previous_rate_observation
-                        )
-                        elapsed_minutes = (timestamp - previous_time).total_seconds() / 60
-                        delta = current_temp - previous_temp
-                        rate = delta / elapsed_minutes if elapsed_minutes > 0 else 0.0
-                        same_target = (
-                            previous_target is not None
+                    if not observation_allowed:
+                        rate_observations.clear()
+                        last_rate_sample_at = None
+                    else:
+                        if interval_had_auxiliary_heat or interval_had_target_change:
+                            rate_observations.clear()
+                            last_rate_sample_at = None
+
+                        rate_observations = [
+                            observation
+                            for observation in rate_observations
+                            if timestamp - observation[0] <= timedelta(minutes=60)
+                        ]
+                        previous_readings = [
+                            observation
+                            for observation in rate_observations
+                            if timedelta(minutes=20)
+                            <= timestamp - observation[0]
+                            <= timedelta(minutes=60)
+                            and observation[2] is not None
                             and climate_target is not None
-                            and abs(climate_target - previous_target) < 0.3
+                            and abs(float(observation[2]) - climate_target) < 0.3
+                        ]
+                        can_sample = (
+                            last_rate_sample_at is None
+                            or timestamp - last_rate_sample_at >= timedelta(minutes=15)
                         )
-                        if (
-                            was_allowed
-                            and observation_allowed
-                            and not interval_had_auxiliary_heat
-                            and not interval_had_target_change
-                            and same_target
-                            and 0.9 <= elapsed_minutes <= 20
-                            and delta >= 0.1
-                            and 0.005 <= rate <= 0.20
-                        ):
-                            new_rate_samples.append(
-                                {"rate_c_per_minute": rate, "outdoor_c": outdoor_temp}
+                        if previous_readings and can_sample:
+                            previous_time, previous_temp, _ = min(
+                                previous_readings,
+                                key=lambda observation: abs(
+                                    (timestamp - observation[0]).total_seconds() / 60 - 30
+                                ),
                             )
-                            if len(new_rate_samples) > 200:
-                                del new_rate_samples[0]
-                    previous_rate_observation = (
-                        timestamp,
-                        current_temp,
-                        climate_target,
-                        observation_allowed,
-                    )
+                            elapsed_minutes = (timestamp - previous_time).total_seconds() / 60
+                            delta = current_temp - previous_temp
+                            rate = delta / elapsed_minutes if elapsed_minutes > 0 else 0.0
+                            if delta >= 0.1 and 0.005 <= rate <= 0.20:
+                                new_rate_samples.append(
+                                    {"rate_c_per_minute": rate, "outdoor_c": outdoor_temp}
+                                )
+                                if len(new_rate_samples) > 200:
+                                    del new_rate_samples[0]
+                                last_rate_sample_at = timestamp
+                        rate_observations.append(
+                            (timestamp, current_temp, climate_target)
+                        )
                     interval_had_auxiliary_heat = False
                     interval_had_target_change = False
             if not was_baseline:
