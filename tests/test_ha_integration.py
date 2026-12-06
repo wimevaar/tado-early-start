@@ -3,6 +3,7 @@
 import asyncio
 from datetime import timedelta
 import importlib.util
+import inspect
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -224,7 +225,8 @@ class TestRoomIntegration(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(TadoEarlyStartConfigFlow.VERSION, 1)
         listeners = []
         entry = SimpleNamespace(
-            entry_id="setup_smoke", title="Kitchen", options={"history_training_enabled": False},
+            entry_id="setup_smoke", title="Kitchen", pref_disable_polling=False,
+            options={"history_training_enabled": False},
             data={"climate_entity": "climate.kitchen", "temperature_sensor": "sensor.indoor"},
             async_on_unload=listeners.append, add_update_listener=lambda _: lambda: None,
         )
@@ -233,7 +235,9 @@ class TestRoomIntegration(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(room.option("active_control", False))
         self.assertTrue(await async_unload_entry(self.hass, entry))
         for unsubscribe in listeners:
-            unsubscribe()
+            result = unsubscribe()
+            if inspect.isawaitable(result):
+                await result
 
     async def test_observed_late_timer_stays_blocked_for_operator(self):
         await self._schedule()
