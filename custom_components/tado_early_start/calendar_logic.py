@@ -95,7 +95,7 @@ def obsolete_pending_schedule_ids(
 ) -> set[str]:
     """Find pending calendar schedules whose source event was changed or removed."""
     obsolete: set[str] = set()
-    pending_statuses = {"waiting", "dry_run", "dry_run_complete"}
+    pending_statuses = {"waiting", "dry_run", "dry_run_complete", "cancelled"}
 
     for schedule_id, schedule in schedules.items():
         if schedule.get("status") not in pending_statuses:
