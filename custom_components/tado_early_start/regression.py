@@ -43,10 +43,12 @@ class WarmupRegression:
         self.samples.append({"gap_c": gap_c, "outdoor_c": outdoor_c, "minutes": minutes})
         self.samples = self.samples[-MAX_SAMPLES:]
 
-    def predict(self, gap_c: float, outdoor_c: float | None, max_minutes: int) -> float | None:
-        """Predict a conservative positive duration, or None until trained."""
+    def predict(
+        self, gap_c: float, outdoor_c: float | None, max_minutes: int | None = None
+    ) -> float | None:
+        """Predict the uncapped non-negative warm-up duration, if trained."""
         use_weather = self.has_weather_model(outdoor_c)
-        model = self._fit_model(use_weather, max_minutes)
+        model = self._fit_model(use_weather)
         if model is None:
             return None
         if use_weather:
@@ -57,7 +59,7 @@ class WarmupRegression:
             coefficient * feature
             for coefficient, feature in zip(model["coefficients"], features)
         ) + model["residual_correction"]
-        return min(float(max_minutes), max(0.0, estimate))
+        return max(0.0, estimate)
 
     def describe_model(
         self, outdoor_c: float | None, max_minutes: int, language: str = "en"
@@ -65,7 +67,7 @@ class WarmupRegression:
         """Describe the currently applicable equation and its in-sample fit."""
         is_dutch = language.lower().startswith("nl")
         use_weather = self.has_weather_model(outdoor_c)
-        model = self._fit_model(use_weather, max_minutes)
+        model = self._fit_model(use_weather)
         result: dict[str, Any] = {
             "status": "ready" if model is not None else "insufficient_data",
             "model_type": "weather_interaction" if use_weather else "indoor_gap",
@@ -135,7 +137,7 @@ class WarmupRegression:
         ]
         result.update(
             {
-                "equation": f"y = clamp(0, {max_minutes}, " + " + ".join(terms) + ")",
+                "equation": "y = max(0, " + " + ".join(terms) + ")",
                 "equation_explanation": (
                     (
                         f"y is de voorspelde opwarmtijd in minuten. Begin met "
@@ -176,9 +178,11 @@ class WarmupRegression:
                     else ""
                 )
                 + (
-                    f"Begrens de uitkomst daarna op 0–{max_minutes} minuten."
+                    "Negatieve uitkomsten worden 0. De maximale opwarmtijd begrenst "
+                    "alleen hoe vroeg een schema start."
                     if is_dutch
-                    else f"Finally, limit the result to 0–{max_minutes} minutes."
+                    else "Negative results become 0. The maximum preheat setting only "
+                    "limits how early a schedule starts."
                 ),
                 "intercept_minutes": coefficients[0],
                 "gap_coefficient_minutes_per_c": coefficients[1],
@@ -211,9 +215,9 @@ class WarmupRegression:
                     else f"Starting value: {coefficients[0]:.1f} minutes before applying the temperature gap."
                 ),
                 "gap_coefficient_explanation": (
-                    f"Elke 1 °C grotere kloof telt {coefficients[1]:.1f} minuten op vóór de limiet."
+                    f"Elke 1 °C grotere kloof telt {coefficients[1]:.1f} minuten op."
                     if is_dutch
-                    else f"Each additional 1 °C of gap adds {coefficients[1]:.1f} minutes before the cap."
+                    else f"Each additional 1 °C of gap adds {coefficients[1]:.1f} minutes."
                 ),
                 "residual_correction_explanation": (
                     f"Er wordt {correction:.1f} minuut toegevoegd om de typische onderschatting van het model te corrigeren."
@@ -236,18 +240,17 @@ class WarmupRegression:
                     else None
                 ),
                 "clamp_explanation": (
-                    f"De uiteindelijke waarde wordt begrensd tussen 0 en {max_minutes} minuten."
+                    "Negatieve uitkomsten worden 0. De maximale opwarmtijd begrenst alleen hoe vroeg een schema start."
                     if is_dutch
-                    else f"The final value is limited to between 0 and {max_minutes} minutes."
+                    else "Negative results become 0. The maximum preheat setting only limits how early a schedule starts."
                 ),
+                "maximum_preheat_applies_to": "scheduled_start_only",
             }
         )
         return result
 
-    def _fit_model(
-        self, use_weather: bool, max_minutes: int
-    ) -> dict[str, Any] | None:
-        """Fit the same constrained model used by predictions."""
+    def _fit_model(self, use_weather: bool) -> dict[str, Any] | None:
+        """Fit the same monotonic model used by predictions."""
         valid = [sample for sample in self.samples if sample["gap_c"] is not None]
         if len(valid) < MIN_SAMPLES:
             return None
@@ -285,13 +288,10 @@ class WarmupRegression:
         ]
         correction = max(0.0, median(residuals))
         errors = [
-            min(
-                float(max_minutes),
-                max(
-                    0.0,
-                    sum(coefficient * feature for coefficient, feature in zip(coefficients, row))
-                    + correction,
-                ),
+            max(
+                0.0,
+                sum(coefficient * feature for coefficient, feature in zip(coefficients, row))
+                + correction,
             )
             - float(sample["minutes"])
             for sample, row in zip(training, rows)
