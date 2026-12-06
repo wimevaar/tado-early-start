@@ -32,11 +32,13 @@ Copy `custom_components/tado_early_start` into the Home Assistant
 Early Start** from **Settings → Devices & services → Add integration**. Add one
 entry per room and select that room's tado climate entity and a room temperature
 sensor. Optionally select an outdoor temperature sensor in the setup form or
-integration options. Choose whether to import historical training data and how
-many days to inspect (30 by default, up to 90). The query runs in the background
-and can take a while; it does not block Home Assistant startup. The **Historical
-training** sensor shows its status and processing progress. All model
-temperatures are converted to °C internally.
+integration options. A regular temperature sensor or a weather entity such as
+`weather.buienradar` can be selected; weather entities provide temperature in
+their `temperature` attribute. Choose whether to import historical training
+data and the maximum lookback period (30 days by default, up to 90). The query
+runs in the background and can take a while; it does not block Home Assistant
+startup. The **Historical training** sensor shows its status and processing
+progress. All model temperatures are converted to °C internally.
 
 For automatic early starts, select the room's Tado weekly-plan calendar. With
 Tado Hijack, also select the matching **Fetch Weekly Plan** button. The
@@ -124,8 +126,11 @@ per room.
 
 If historical training is enabled, it also reads the selected entities from
 Home Assistant Recorder and tries to identify prior heating cycles and target
-crossings. Only cycles with enough recorded state changes can be reconstructed;
-history removed by Recorder's retention policy is unavailable.
+crossings. The selected number of days is a maximum lookback window: only data
+Recorder actually retained in that period can be used. If no usable history is
+available, no historical samples are added; live training can still begin from
+future warm-ups. Only cycles with enough recorded state changes can be
+reconstructed; history removed by Recorder's retention policy is unavailable.
 
 After eight valid warm-up observations, it fits a small ridge regression in
 plain Python. The base model predicts duration from the indoor-to-target gap.

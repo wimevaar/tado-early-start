@@ -91,7 +91,7 @@ class TadoEarlyStartConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 ),
                 vol.Optional(CONF_DRY_RUN, default=False): selector.BooleanSelector(),
                 vol.Optional(CONF_OUTDOOR_TEMPERATURE_SENSOR): selector.EntitySelector(
-                    selector.EntitySelectorConfig(domain="sensor", device_class="temperature")
+                    selector.EntitySelectorConfig(domain=["sensor", "weather"])
                 ),
                 vol.Required(CONF_HISTORY_TRAINING_ENABLED, default=True): selector.BooleanSelector(),
                 vol.Required(CONF_HISTORY_DAYS, default=DEFAULT_HISTORY_DAYS): vol.All(
@@ -177,7 +177,7 @@ class TadoEarlyStartOptionsFlow(config_entries.OptionsFlow):
                         self.config_entry.data.get(CONF_OUTDOOR_TEMPERATURE_SENSOR),
                     ),
                 ): selector.EntitySelector(
-                    selector.EntitySelectorConfig(domain="sensor", device_class="temperature")
+                    selector.EntitySelectorConfig(domain=["sensor", "weather"])
                 ),
                 vol.Required(
                     CONF_HISTORY_TRAINING_ENABLED,

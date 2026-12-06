@@ -8,7 +8,7 @@ import logging
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import UnitOfTemperature
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, State
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import TemperatureConverter
@@ -31,6 +31,28 @@ from .regression import WarmupRegression
 _LOGGER = logging.getLogger(__name__)
 _MIN_VALID_RATE = 0.005  # °C/min; ignore tiny sensor noise
 _MAX_VALID_RATE = 0.20  # °C/min; ignore bad readings and direct sunlight spikes
+
+
+def temperature_state_to_c(state: State | None) -> float | None:
+    """Read a temperature sensor or weather entity state in Celsius."""
+    if state is None:
+        return None
+    attributes = state.attributes
+    if state.domain == "weather":
+        value = attributes.get("temperature")
+        unit = attributes.get(
+            "temperature_unit",
+            attributes.get("unit_of_measurement", UnitOfTemperature.CELSIUS),
+        )
+    else:
+        value = state.state
+        unit = attributes.get("unit_of_measurement", UnitOfTemperature.CELSIUS)
+    try:
+        return TemperatureConverter.convert(
+            float(value), unit, UnitOfTemperature.CELSIUS
+        )
+    except (TypeError, ValueError):
+        return None
 
 
 def is_auxiliary_heating_active(state) -> bool:
@@ -145,15 +167,7 @@ class EarlyStartCoordinator(DataUpdateCoordinator[dict[str, float | int | str | 
                 )
             except (TypeError, ValueError):
                 target_temp = None
-        if outdoor_state is not None:
-            try:
-                outdoor_temp = TemperatureConverter.convert(
-                    float(outdoor_state.state),
-                    outdoor_state.attributes.get("unit_of_measurement", UnitOfTemperature.CELSIUS),
-                    UnitOfTemperature.CELSIUS,
-                )
-            except (TypeError, ValueError):
-                outdoor_temp = None
+        outdoor_temp = temperature_state_to_c(outdoor_state)
 
         sample_time = (
             now
@@ -296,19 +310,9 @@ class EarlyStartCoordinator(DataUpdateCoordinator[dict[str, float | int | str | 
         if current_temp is None or current_temp >= target:
             return 0, "already_at_temperature"
         if outdoor_temp is None and self.outdoor_temperature_sensor:
-            state = self.hass.states.get(self.outdoor_temperature_sensor)
-            try:
-                outdoor_temp = (
-                    TemperatureConverter.convert(
-                        float(state.state),
-                        state.attributes.get("unit_of_measurement", UnitOfTemperature.CELSIUS),
-                        UnitOfTemperature.CELSIUS,
-                    )
-                    if state is not None
-                    else None
-                )
-            except (TypeError, ValueError):
-                outdoor_temp = None
+            outdoor_temp = temperature_state_to_c(
+                self.hass.states.get(self.outdoor_temperature_sensor)
+            )
         gap = target - current_temp
         model_minutes = self.model.predict(gap, outdoor_temp, self.max_lead_minutes)
         if model_minutes is not None:

@@ -1,0 +1,77 @@
+{
+  "title": "tado Early Start",
+  "config": {
+    "step": {
+      "user": {
+        "title": "Set up a room",
+        "description": "Choose the Tado climate and a separate room temperature sensor. The calendar is optional; select it to create early starts from the Tado weekly plan without a separate automation.",
+        "data": {
+          "climate_entity": "Tado climate",
+          "temperature_sensor": "Room temperature sensor",
+          "calendar_entity": "Weekly-plan calendar (optional)",
+          "calendar_refresh_button": "Fetch Weekly Plan button (optional)",
+          "calendar_refresh_interval_minutes": "Plan refresh interval",
+          "dry_run": "Dry run",
+          "auxiliary_heating_entity": "Supplemental heater status (optional)",
+          "outdoor_temperature_sensor": "Outdoor temperature source (optional)",
+          "history_training_enabled": "Import historical training data",
+          "history_days": "Maximum Recorder lookback (days)"
+        },
+        "data_description": {
+          "climate_entity": "Select the Tado climate entity for this room. It receives the requested setpoint when an early start begins.",
+          "temperature_sensor": "Select a sensor that measures this room's air temperature. The integration uses it to estimate warm-up time and learn from heating runs.",
+          "calendar_entity": "Select the Tado Hijack calendar that contains this room's weekly-plan blocks. Events need a start, end, and a recognizable temperature.",
+          "calendar_refresh_button": "For Tado Hijack, select this room's Fetch Weekly Plan button so the integration can refresh the calendar before reading it.",
+          "calendar_refresh_interval_minutes": "How often to refresh the plan when a button is selected. The default is 15 minutes; allowed range is 5–360 minutes.",
+          "dry_run": "Calculate and show proposed starts without pressing the fetch button or changing the climate entity.",
+          "auxiliary_heating_entity": "Select a climate, switch, or input boolean for another heater in this room. Learning pauses while it is active and resumes after it has been off for ten minutes.",
+          "outdoor_temperature_sensor": "Choose a temperature sensor or a weather entity such as Buienradar. Weather entities are read from their temperature attribute. Leave empty to train without outdoor temperature.",
+          "history_training_enabled": "Import warm-up examples from Home Assistant Recorder once during setup. Turning this off skips historical import; future live warm-ups can still train the model.",
+          "history_days": "This is the maximum lookback window, not a request for that many recorded days. Home Assistant imports only data Recorder actually retained within this period. If no usable history exists, no historical samples are added; live training can still begin later."
+        }
+      }
+    },
+    "error": {
+      "climate_not_found": "The selected climate entity is unavailable.",
+      "sensor_not_found": "The selected room temperature sensor is unavailable.",
+      "calendar_not_found": "The selected calendar entity is unavailable.",
+      "button_not_found": "The selected Fetch Weekly Plan button is unavailable.",
+      "auxiliary_heater_not_found": "The selected supplemental-heater entity is unavailable."
+    },
+    "abort": {
+      "already_configured": "This Tado climate is already configured."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Room settings",
+        "description": "Adjust the estimator and optional data sources for this room. Calendar-based and manual schedules use the same maximum preheat time.",
+        "data": {
+          "fallback_minutes_per_degree": "Fallback warm-up time per °C",
+          "max_lead_minutes": "Maximum preheat time (minutes)",
+          "calendar_entity": "Weekly-plan calendar (optional)",
+          "calendar_refresh_button": "Fetch Weekly Plan button (optional)",
+          "calendar_refresh_interval_minutes": "Plan refresh interval",
+          "dry_run": "Dry run",
+          "auxiliary_heating_entity": "Supplemental heater status (optional)",
+          "outdoor_temperature_sensor": "Outdoor temperature source (optional)",
+          "history_training_enabled": "Import historical training data",
+          "history_days": "Maximum Recorder lookback (days)"
+        },
+        "data_description": {
+          "fallback_minutes_per_degree": "Used until the model has enough observations or a recent measured heating rate. The default is 12 minutes per °C.",
+          "max_lead_minutes": "Caps how early the integration starts heating before a scheduled ready time. The default is 60 minutes; allowed range is 15–360 minutes.",
+          "calendar_entity": "Select the Tado Hijack calendar whose timed plan blocks should create early starts. Leave empty to use only manual schedule/cancel calls.",
+          "calendar_refresh_button": "For Tado Hijack, choose the matching Fetch Weekly Plan button. The integration refreshes it at the interval below unless dry run is enabled.",
+          "calendar_refresh_interval_minutes": "How often to refresh the calendar when a button is selected. The default is 15 minutes; allowed range is 5–360 minutes.",
+          "dry_run": "Keep calculating proposals, but do not press the fetch button or change the climate entity.",
+          "auxiliary_heating_entity": "Learning pauses while this other heater is active and resumes after it has been off for ten minutes.",
+          "outdoor_temperature_sensor": "Choose a temperature sensor or a weather entity such as Buienradar. Weather entities are read from their temperature attribute. Leave empty to train without outdoor temperature.",
+          "history_training_enabled": "Import warm-up examples from Recorder once. Turning this off skips historical import; future live warm-ups can still train the model.",
+          "history_days": "Maximum lookback window. Only Recorder data actually retained within this period is imported. No usable history means no historical samples; live training can still begin later."
+        }
+      }
+    }
+  }
+}

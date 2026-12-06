@@ -13,7 +13,11 @@ from homeassistant.const import UnitOfTemperature
 from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import TemperatureConverter
 
-from .coordinator import EarlyStartCoordinator, is_auxiliary_heating_active
+from .coordinator import (
+    EarlyStartCoordinator,
+    is_auxiliary_heating_active,
+    temperature_state_to_c,
+)
 from .const import AUXILIARY_HEATING_COOLDOWN_MINUTES
 
 _LOGGER = logging.getLogger(__name__)
@@ -207,14 +211,7 @@ async def async_import_history(
 
 def _state_temperature(state: State) -> float | None:
     """Convert a historical sensor state into Celsius."""
-    try:
-        return TemperatureConverter.convert(
-            float(state.state),
-            state.attributes.get("unit_of_measurement", UnitOfTemperature.CELSIUS),
-            UnitOfTemperature.CELSIUS,
-        )
-    except (TypeError, ValueError):
-        return None
+    return temperature_state_to_c(state)
 
 
 def _climate_target_c(state: State, hass: HomeAssistant) -> float | None:

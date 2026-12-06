@@ -1,0 +1,77 @@
+{
+  "title": "tado Early Start",
+  "config": {
+    "step": {
+      "user": {
+        "title": "Een ruimte instellen",
+        "description": "Kies de Tado-klimaatentiteit en een aparte temperatuursensor in de ruimte. De agenda is optioneel; selecteer die om op basis van het Tado-weekplan automatisch eerder te verwarmen, zonder losse automatisering.",
+        "data": {
+          "climate_entity": "Tado-klimaatentiteit",
+          "temperature_sensor": "Temperatuursensor in de ruimte",
+          "calendar_entity": "Weekplanagenda (optioneel)",
+          "calendar_refresh_button": "Knop Fetch Weekly Plan (optioneel)",
+          "calendar_refresh_interval_minutes": "Verversinterval van het weekplan",
+          "dry_run": "Dry run",
+          "auxiliary_heating_entity": "Status van bijverwarming (optioneel)",
+          "outdoor_temperature_sensor": "Bron voor buitentemperatuur (optioneel)",
+          "history_training_enabled": "Historische trainingsgegevens importeren",
+          "history_days": "Maximale Recorder-terugkijkperiode (dagen)"
+        },
+        "data_description": {
+          "climate_entity": "Kies de Tado-klimaatentiteit voor deze ruimte. Die ontvangt de gewenste temperatuur wanneer een opwarmactie begint.",
+          "temperature_sensor": "Kies een sensor die de luchttemperatuur in deze ruimte meet. De integratie gebruikt hem om de opwarmtijd te schatten en van verwarmingscycli te leren.",
+          "calendar_entity": "Kies de Tado Hijack-agenda met de weekplanblokken voor deze ruimte. Gebeurtenissen moeten een begin, einde en herkenbare temperatuur hebben.",
+          "calendar_refresh_button": "Kies bij Tado Hijack de knop Fetch Weekly Plan voor deze ruimte, zodat de integratie de agenda kan verversen voordat ze die uitleest.",
+          "calendar_refresh_interval_minutes": "Hoe vaak het weekplan wordt ververst als je een knop selecteert. Standaard 15 minuten; toegestaan bereik 5–360 minuten.",
+          "dry_run": "Bereken en toon voorgestelde opwarmmomenten zonder de fetch-knop in te drukken of de klimaatentiteit te wijzigen.",
+          "auxiliary_heating_entity": "Kies een klimaat-, switch- of input_boolean-entiteit voor een andere verwarming in deze ruimte. Leren pauzeert zolang die actief is en hervat nadat die tien minuten uit is.",
+          "outdoor_temperature_sensor": "Kies een temperatuursensor of een weerentiteit zoals Buienradar. Bij een weerentiteit leest de integratie het attribuut temperature. Laat leeg om zonder buitentemperatuur te trainen.",
+          "history_training_enabled": "Importeer eenmalig voorbeelden van eerdere opwarmingen uit Home Assistant Recorder. Als je dit uitzet, wordt geen historische data geïmporteerd; toekomstige live opwarmingen kunnen het model nog steeds trainen.",
+          "history_days": "Dit is de maximale terugkijkperiode, niet een verzoek om precies zoveel dagen aan data. Home Assistant gebruikt alleen Recorder-data die binnen deze periode werkelijk bewaard is. Zonder bruikbare historie worden geen historische trainingsvoorbeelden toegevoegd; live training kan later wel beginnen."
+        }
+      }
+    },
+    "error": {
+      "climate_not_found": "De gekozen klimaatentiteit is niet beschikbaar.",
+      "sensor_not_found": "De gekozen temperatuursensor in de ruimte is niet beschikbaar.",
+      "calendar_not_found": "De gekozen agenda is niet beschikbaar.",
+      "button_not_found": "De gekozen knop Fetch Weekly Plan is niet beschikbaar.",
+      "auxiliary_heater_not_found": "De gekozen entiteit voor bijverwarming is niet beschikbaar."
+    },
+    "abort": {
+      "already_configured": "Deze Tado-klimaatentiteit is al ingesteld."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Ruimte-instellingen",
+        "description": "Pas de schatter en optionele gegevensbronnen voor deze ruimte aan. Agenda- en handmatige schema's gebruiken dezelfde maximale opwarmtijd.",
+        "data": {
+          "fallback_minutes_per_degree": "Terugvaltijd per °C",
+          "max_lead_minutes": "Maximale opwarmtijd vooraf (minuten)",
+          "calendar_entity": "Weekplanagenda (optioneel)",
+          "calendar_refresh_button": "Knop Fetch Weekly Plan (optioneel)",
+          "calendar_refresh_interval_minutes": "Verversinterval van het weekplan",
+          "dry_run": "Dry run",
+          "auxiliary_heating_entity": "Status van bijverwarming (optioneel)",
+          "outdoor_temperature_sensor": "Bron voor buitentemperatuur (optioneel)",
+          "history_training_enabled": "Historische trainingsgegevens importeren",
+          "history_days": "Maximale Recorder-terugkijkperiode (dagen)"
+        },
+        "data_description": {
+          "fallback_minutes_per_degree": "Wordt gebruikt totdat het model genoeg voorbeelden of een recente gemeten opwarmsnelheid heeft. Standaard 12 minuten per °C.",
+          "max_lead_minutes": "Begrenst hoe lang vóór de gewenste tijd de integratie begint met verwarmen. Standaard 60 minuten; toegestaan bereik 15–360 minuten.",
+          "calendar_entity": "Kies de Tado Hijack-agenda waarvan de getimede planblokken opwarmacties moeten maken. Laat leeg om alleen de handmatige schedule/cancel-services te gebruiken.",
+          "calendar_refresh_button": "Kies bij Tado Hijack de bijbehorende knop Fetch Weekly Plan. De integratie ververst die volgens het interval hieronder, behalve in dry run.",
+          "calendar_refresh_interval_minutes": "Hoe vaak de agenda wordt ververst als je een knop selecteert. Standaard 15 minuten; toegestaan bereik 5–360 minuten.",
+          "dry_run": "Blijf voorstellen berekenen, maar druk de fetch-knop niet in en wijzig de klimaatentiteit niet.",
+          "auxiliary_heating_entity": "Leren pauzeert zolang deze andere verwarming actief is en hervat nadat die tien minuten uit is.",
+          "outdoor_temperature_sensor": "Kies een temperatuursensor of een weerentiteit zoals Buienradar. Bij een weerentiteit leest de integratie het attribuut temperature. Laat leeg om zonder buitentemperatuur te trainen.",
+          "history_training_enabled": "Importeer eenmalig eerdere opwarmingen uit Recorder. Als je dit uitzet, wordt geen historische data geïmporteerd; toekomstige live opwarmingen kunnen het model nog steeds trainen.",
+          "history_days": "Maximale terugkijkperiode. Alleen Recorder-data die in deze periode werkelijk bewaard is, wordt geïmporteerd. Zonder bruikbare historie zijn er geen historische voorbeelden; live training kan later wel beginnen."
+        }
+      }
+    }
+  }
+}
