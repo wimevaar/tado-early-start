@@ -77,8 +77,10 @@ pending starts for that room. **Calculate start time now** only updates the
 proposal; the normal schedule processing controls Tado when the proposed time
 arrives. **Synchronize calendar now** presses the selected Fetch Weekly Plan
 button and reads the calendar immediately, except in dry run, where it reads
-the available calendar without pressing the button. **Cancel planned start**
-removes waiting starts without changing a setpoint that is already active.
+the available calendar without pressing the button. **Cancel planned starts**
+removes all waiting starts for the room without changing a setpoint that is
+already active. Calendar-derived cancellations remain in effect until that
+calendar event changes or is removed.
 
 Call `tado_early_start.schedule` from an automation. `ready_at` is the time by
 which the room should be at the requested temperature. Select one configured
