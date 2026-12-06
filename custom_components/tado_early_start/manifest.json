@@ -1,13 +1,20 @@
 {
   "domain": "tado_early_start",
   "name": "tado Early Start",
-  "after_dependencies": ["recorder"],
-  "codeowners": ["@wimevaar"],
+  "after_dependencies": [
+    "recorder"
+  ],
+  "codeowners": [
+    "@wimevaar"
+  ],
   "config_flow": true,
   "documentation": "https://github.com/wimevaar/tado-early-start#readme",
   "integration_type": "service",
   "iot_class": "local_polling",
   "issue_tracker": "https://github.com/wimevaar/tado-early-start/issues",
   "requirements": [],
-  "version": "0.2.10"
+  "version": "0.3.0",
+  "categories": [
+    "climate.thermostats_heating"
+  ]
 }

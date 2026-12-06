@@ -134,6 +134,9 @@ class TadoEarlyStartOptionsFlow(config_entries.OptionsFlow):
                 else:
                     user_input["confirmed_climate_id"] = entry.id
             if not errors:
+                for key in (CONF_CALENDAR_ENTITY, CONF_CALENDAR_REFRESH_BUTTON,
+                            CONF_AUXILIARY_HEATING_ENTITY, CONF_OUTDOOR_TEMPERATURE_SENSOR):
+                    user_input.setdefault(key, None)
                 return self.async_create_entry(title="", data=user_input)
         schema = vol.Schema(
             {
@@ -158,20 +161,10 @@ class TadoEarlyStartOptionsFlow(config_entries.OptionsFlow):
                         CONF_MAX_LEAD_MINUTES, DEFAULT_MAX_LEAD_MINUTES
                     ),
                 ): vol.All(vol.Coerce(int), vol.Range(min=15, max=360)),
-                vol.Optional(
-                    CONF_CALENDAR_ENTITY,
-                    default=self.config_entry.options.get(
-                        CONF_CALENDAR_ENTITY,
-                        self.config_entry.data.get(CONF_CALENDAR_ENTITY),
-                    ),
-                ): selector.EntitySelector(selector.EntitySelectorConfig(domain="calendar")),
-                vol.Optional(
-                    CONF_CALENDAR_REFRESH_BUTTON,
-                    default=self.config_entry.options.get(
-                        CONF_CALENDAR_REFRESH_BUTTON,
-                        self.config_entry.data.get(CONF_CALENDAR_REFRESH_BUTTON),
-                    ),
-                ): selector.EntitySelector(selector.EntitySelectorConfig(domain="button")),
+                vol.Optional(CONF_CALENDAR_ENTITY):
+                    selector.EntitySelector(selector.EntitySelectorConfig(domain="calendar")),
+                vol.Optional(CONF_CALENDAR_REFRESH_BUTTON):
+                    selector.EntitySelector(selector.EntitySelectorConfig(domain="button")),
                 vol.Required(
                     CONF_CALENDAR_REFRESH_INTERVAL_MINUTES,
                     default=self.config_entry.options.get(
@@ -182,13 +175,7 @@ class TadoEarlyStartOptionsFlow(config_entries.OptionsFlow):
                         ),
                     ),
                 ): vol.All(vol.Coerce(int), vol.Range(min=5, max=360)),
-                vol.Optional(
-                    CONF_AUXILIARY_HEATING_ENTITY,
-                    default=self.config_entry.options.get(
-                        CONF_AUXILIARY_HEATING_ENTITY,
-                        self.config_entry.data.get(CONF_AUXILIARY_HEATING_ENTITY),
-                    ),
-                ): vol.Any(
+                vol.Optional(CONF_AUXILIARY_HEATING_ENTITY): vol.Any(
                     None,
                     selector.EntitySelector(
                         selector.EntitySelectorConfig(domain=["climate", "switch", "input_boolean"])
@@ -200,15 +187,8 @@ class TadoEarlyStartOptionsFlow(config_entries.OptionsFlow):
                         CONF_DRY_RUN, self.config_entry.data.get(CONF_DRY_RUN, False)
                     ),
                 ): selector.BooleanSelector(),
-                vol.Optional(
-                    CONF_OUTDOOR_TEMPERATURE_SENSOR,
-                    default=self.config_entry.options.get(
-                        CONF_OUTDOOR_TEMPERATURE_SENSOR,
-                        self.config_entry.data.get(CONF_OUTDOOR_TEMPERATURE_SENSOR),
-                    ),
-                ): selector.EntitySelector(
-                    selector.EntitySelectorConfig(domain=["sensor", "weather"])
-                ),
+                vol.Optional(CONF_OUTDOOR_TEMPERATURE_SENSOR):
+                    selector.EntitySelector(selector.EntitySelectorConfig(domain=["sensor", "weather"])),
                 vol.Required(
                     CONF_HISTORY_TRAINING_ENABLED,
                     default=self.config_entry.options.get(
@@ -225,7 +205,7 @@ class TadoEarlyStartOptionsFlow(config_entries.OptionsFlow):
                 ): vol.All(vol.Coerce(int), vol.Range(min=1, max=90)),
             }
         )
-        suggested = {**self.config_entry.options, **(user_input or {})}
+        suggested = {**self.config_entry.data, **self.config_entry.options, **(user_input or {})}
         return self.async_show_form(
             step_id="init", data_schema=self.add_suggested_values_to_schema(schema, suggested),
             errors=errors,

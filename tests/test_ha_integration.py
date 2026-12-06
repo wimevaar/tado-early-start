@@ -6,14 +6,16 @@ import importlib.util
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 HA_AVAILABLE = importlib.util.find_spec("homeassistant") is not None
 if HA_AVAILABLE:
     from homeassistant.core import HomeAssistant
     from homeassistant.const import UnitOfTemperature
     from homeassistant.util import dt as dt_util
-    from custom_components.tado_early_start import async_setup
+    from custom_components.tado_early_start import async_setup, async_setup_entry, async_unload_entry
+    from custom_components.tado_early_start.calendar_budget import RefreshBudget
+    from custom_components.tado_early_start.config_flow import TadoEarlyStartConfigFlow
     from custom_components.tado_early_start.room_control import Room, load_records
 
 
@@ -45,6 +47,9 @@ class MemoryStore:
         self.pending = None
         self.resume = None
 
+    async def async_load(self):
+        return self.records[-1] if self.records else None
+
     async def async_save(self, payload):
         if self.pending is not None:
             self.pending.set()
@@ -53,7 +58,7 @@ class MemoryStore:
 
 
 @unittest.skipUnless(HA_AVAILABLE, "Home Assistant is available in the HA CI job")
-class TestHibernateFreeRoom(unittest.IsolatedAsyncioTestCase):
+class TestRoomIntegration(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -175,3 +180,57 @@ class TestHibernateFreeRoom(unittest.IsolatedAsyncioTestCase):
         await self.room.evaluate()
         self.assertTrue(block)
         self.assertFalse(self.calls)
+
+    async def test_unconfirmed_submission_blocks_new_opportunities_after_restart(self):
+        await self._schedule()
+        await self.room.evaluate()
+        await self.room.dispatch_task
+        durable = self.store.records[-1]
+        records, _ = load_records(durable["records"], dt_util.utcnow(), "climate.kitchen")
+        restored = Room(self.hass, self.entry, self.coordinator, self.store, durable, records)
+        self.addAsyncCleanup(restored.close)
+        self.hass.data["tado_early_start"]["entries"]["kitchen"]["room"] = restored
+        sensor = self.hass.states.get("sensor.indoor")
+        self.hass.states.async_set(sensor.entity_id, sensor.state, sensor.attributes)
+        await restored.schedule(self.target + timedelta(minutes=1), 22)
+        await restored.evaluate()
+        self.assertIsNone(restored.dispatch_task)
+        self.assertEqual(len(self.calls), 1)
+
+    async def test_plan_refresh_is_durable_and_not_confirmed_by_button_return(self):
+        option = self.entry.options
+        option["enable_plan_refresh"] = True
+        option["calendar_refresh_button"] = "button.plan"
+        self.registry.add("button.plan", "home_refresh_zone_plan_1")
+        self.hass.states.async_set("button.plan", "unknown")
+        presses = AsyncMock()
+        async def press(call):
+            await presses(call.data["entity_id"])
+        self.hass.services.async_register("button", "press", press)
+        budget = RefreshBudget(self.hass)
+        budget.store = MemoryStore()
+        first = await budget.refresh(self.room, None, force=True)
+        self.assertEqual(first, "refresh_requested")
+        restarted = RefreshBudget(self.hass)
+        restarted.store = budget.store
+        self.assertEqual(await restarted.refresh(self.room, None, force=True), "refresh_cooldown")
+        self.assertEqual(presses.await_count, 1)
+        self.assertEqual(len(budget.store.records[-1]["home"]), 1)
+
+    async def test_integration_setup_and_unload_use_new_runtime_store(self):
+        self.hass.config_entries = SimpleNamespace(
+            async_forward_entry_setups=AsyncMock(), async_unload_platforms=AsyncMock(return_value=True),
+        )
+        self.assertEqual(TadoEarlyStartConfigFlow.VERSION, 1)
+        listeners = []
+        entry = SimpleNamespace(
+            entry_id="setup_smoke", title="Kitchen", options={"history_training_enabled": False},
+            data={"climate_entity": "climate.kitchen", "temperature_sensor": "sensor.indoor"},
+            async_on_unload=listeners.append, add_update_listener=lambda _: lambda: None,
+        )
+        self.assertTrue(await async_setup_entry(self.hass, entry))
+        room = self.hass.data["tado_early_start"]["entries"][entry.entry_id]["room"]
+        self.assertFalse(room.option("active_control", False))
+        self.assertTrue(await async_unload_entry(self.hass, entry))
+        for unsubscribe in listeners:
+            unsubscribe()

@@ -18,6 +18,8 @@ integration's configuration flow in your own Home Assistant instance.
 
 ## v0.3.0 Safe & Sound
 
+Requires Home Assistant 2026.8 or newer for the supported Hijack setup.
+
 Existing entries start in observation mode after upgrade. In **Options**, choose
 independent Home permission (**on** permits heating), a vacation/block signal
 (**on** blocks heating), and explicitly enable automatic timed heating. Use a
@@ -76,14 +78,12 @@ does not block Home Assistant startup. The **Historical training** sensor shows
 its status and processing progress. All model temperatures are converted to °C
 internally.
 
-For automatic early starts, select the room's Tado weekly-plan calendar. With
-Tado Hijack, also select the matching **Fetch Weekly Plan** button. The
-integration presses it during setup and every 15 minutes by default; change the
-interval from 5 to 360 minutes in options. Failed presses are recorded and are
-not retried more often than that interval. It checks events every five minutes
-and also synchronizes when Home Assistant updates the calendar entity. Reusing
-one button for multiple rooms is supported; the integration shares a refresh
-cooldown to avoid pressing it once per room.
+For scheduled early starts, select the room's native Hijack weekly-plan calendar.
+Early Start reads the cached plan. To permit additional plan reads, also select
+the matching room **Fetch Weekly Plan** button and enable **Allow plan refresh**.
+The refresh budget permits at most four requests per tado home in 24 hours and
+at least one hour between attempts on the same button. The calendar timestamp
+shows when Hijack actually updated its cache.
 
 The calendar must expose timed events with a valid start and end. A block is
 recognized when its summary is a temperature such as `18 °C`, or when its
@@ -150,41 +150,19 @@ historical heating-rate model, the minutes-per-degree coefficient is the
 reciprocal of the median learned rate. Current estimate status is shown
 separately from the model equation.
 
-When enough varied outdoor readings are available, the regression equation
-includes a cold-weather interaction term. The attributes show what each
-coefficient contributes, the number and range of training samples, and the
-in-sample MAE/RMSE. Those error values describe fit to training data, not
-performance on unseen warm-ups. Before eight regression samples, the sensor
-explains that it is using the historical rate or fallback instead.
-
 ## How it learns
 
-When a scheduled setpoint starts, the integration records the indoor
-temperature, requested temperature, and (if configured) outdoor temperature.
-When the room sensor reaches the target, it stores the elapsed warm-up time.
-An incomplete warm-up supplies no duration label.
-Training data is saved across Home Assistant restarts and capped at 200 runs
-per room.
+The room collects clean, observed warm-ups and heating-rate windows. Recorder
+can supply additional observations while the room follows its schedule.
+Historical import runs in the background. Retraining replaces only the Recorder
+observations for the current inputs. Older raw data remains in its original
+storage, and the new model uses the observations it can validate.
 
-If historical training is enabled, it also reads the selected entities from
-Home Assistant Recorder. It learns from each valid indoor-temperature rise while
-Tado is requesting heat and the selected auxiliary heater is off; it does not
-need to see the room reach its setpoint. Completed warm-ups still provide
-duration samples for the regression model. The selected number of days is a
-maximum lookback window: only data Recorder actually retained within that
-period can be used. The room device's **Retrain from history** button repeats
-the import for that window. History removed by Recorder's retention policy is
-unavailable. Temperature-rate samples compare readings over a 20–60 minute
-window, rather than relying on one small sensor update, and are limited to one
-sample every 15 minutes. This accommodates sensors that report temperature in
-small, frequent increments.
-
-After eight valid warm-up observations, it fits a small ridge regression in
-plain Python. The base model predicts duration from the indoor-to-target gap.
-Once there are at least eight runs with outdoor readings spanning at least
-3 °C, the model also uses a cold-weather interaction with the indoor-to-target
-gap. No external machine-learning package is required. The maximum lead setting
-caps scheduled start times, not the Estimated heat-up time sensor.
+A model uses held-out day groups to decide whether regression improves on the
+existing rate estimate or fallback. Outdoor effects are used only with enough
+variation and held-out examples. Open or unknown heating conditions, incomplete
+warm-ups, and missing evidence never become duration labels.
+The **Warm-up model** sensor exposes sample counts and validation error.
 
 Until there are enough training observations, it falls back to the recent
 observed heating rate, then the median of historical Tado-only temperature-rise
@@ -237,10 +215,9 @@ Automatic requests require the room to be on its schedule. An off room or a room
   thermal mass. The estimate is a guide. Scheduled starts are bounded by the
   maximum lead setting; the diagnostic estimate is not.
 
-## Run the calendar logic tests
+## Run the tests
 
-The calendar parser and transition rules have unit tests that do not need a
-running Home Assistant instance. From the repository root, run:
+The pure tests run without Home Assistant. CI also runs the service and room tests on Home Assistant 2026.8 and 2026.12. From the repository root, run:
 
 ```sh
 python3 -m unittest discover -s tests -v

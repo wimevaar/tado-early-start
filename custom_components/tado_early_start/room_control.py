@@ -42,7 +42,7 @@ def load_records(raw, now, entity_id, *, legacy_store=False):
         raise ValueError("Invalid schedules store")
     records = {}
     legacy = False
-    for old_id, original in raw.items():
+    for original in raw.values():
         if not isinstance(original, dict):
             raise ValueError("Invalid schedule record")
         record = dict(original)
@@ -62,7 +62,10 @@ def load_records(raw, now, entity_id, *, legacy_store=False):
             status = "sent"
         elif status not in _TERMINAL:
             status = "skipped"
-        key = old_id if source == "calendar" else f"manual:{ready.isoformat()}"
+        key = (
+            f"calendar:{record.get('calendar_entity')}:{ready.isoformat()}"
+            if source == "calendar" else f"manual:{ready.isoformat()}"
+        )
         if key in records and records[key]["status"] in _TERMINAL:
             continue
         records[key] = {
@@ -266,7 +269,10 @@ class Room:
                     journal["observed_expiry"] = timer.isoformat()
                     changed = True
                 expiry = stamp(journal.get("observed_expiry"))
-                if expiry and now >= expiry and not evidence.held and evidence.zone_mode.last_updated >= expiry:
+                if (
+                    expiry and now >= expiry and not evidence.held
+                    and evidence.zone_mode.last_updated >= expiry
+                ):
                     self.state["journal"] = journal = None
                     changed = True
             candidates = []
@@ -349,6 +355,7 @@ class Room:
             "temperature_observed_at": sensor.last_reported.isoformat() if sensor else None,
             "timer_observed_expiry": journal.get("observed_expiry") if journal else None,
             "timer_requested_at": journal.get("command_at") if journal else None,
+            "timer_requested_minutes": journal.get("requested_minutes") if journal else None,
         }
         self.coordinator.async_set_updated_data({**data, **diagnostics})
 

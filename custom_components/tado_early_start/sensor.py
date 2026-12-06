@@ -29,8 +29,46 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
             WarmupModelSensor(coordinator, entry),
             NextStartProposalSensor(coordinator, entry, entry_data["schedules"]),
             CalendarLastSyncSensor(coordinator, entry),
+            ControlStatusSensor(coordinator, entry),
         ]
     )
+
+
+class ControlStatusSensor(CoordinatorEntity[EarlyStartCoordinator], SensorEntity):
+    """Expose the current gate or command status in the configured language."""
+
+    _attr_has_entity_name = True
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_translation_key = "control_status"
+    _attr_options = [
+        "observation", "paused", "dry_run", "vacation_blocked", "home_unconfirmed",
+        "storage_unavailable", "legacy_override_unverified", "unsupported_hijack_route",
+        "quota_unavailable", "zone_not_on_schedule", "temperature_unavailable", "waiting",
+        "manual_conflict", "preparing_timer", "prepared", "submitted", "uncertain", "timer_observed",
+    ]
+
+    def __init__(self, coordinator, entry):
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{entry.entry_id}_control_status"
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, entry.entry_id)}, name=entry.title,
+            manufacturer="tado", model="Early Start helper",
+        )
+
+    @property
+    def native_value(self):
+        return (self.coordinator.data or {}).get("control_reason", "observation")
+
+    @property
+    def extra_state_attributes(self):
+        data = self.coordinator.data or {}
+        return {
+            key: data.get(key) for key in (
+                "temperature_observed_at", "operator_gate_state", "timer_requested_at",
+                "timer_requested_minutes", "timer_observed_expiry",
+            )
+        }
 
 
 class MinutesToTargetSensor(CoordinatorEntity[EarlyStartCoordinator], SensorEntity):
