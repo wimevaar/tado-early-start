@@ -45,55 +45,158 @@ class WarmupRegression:
 
     def predict(self, gap_c: float, outdoor_c: float | None, max_minutes: int) -> float | None:
         """Predict a conservative positive duration, or None until trained."""
+        use_weather = self.has_weather_model(outdoor_c)
+        model = self._fit_model(use_weather, max_minutes)
+        if model is None:
+            return None
+        if use_weather:
+            features = [1.0, gap_c, self._weather_load(gap_c, float(outdoor_c))]
+        else:
+            features = [1.0, gap_c]
+        estimate = sum(
+            coefficient * feature
+            for coefficient, feature in zip(model["coefficients"], features)
+        ) + model["residual_correction"]
+        return min(float(max_minutes), max(0.0, estimate))
+
+    def describe_model(
+        self, outdoor_c: float | None, max_minutes: int
+    ) -> dict[str, Any]:
+        """Describe the currently applicable equation and its in-sample fit."""
+        use_weather = self.has_weather_model(outdoor_c)
+        model = self._fit_model(use_weather, max_minutes)
+        result: dict[str, Any] = {
+            "status": "ready" if model is not None else "insufficient_data",
+            "model_type": "weather_interaction" if use_weather else "indoor_gap",
+            "sample_count": self.sample_count,
+            "minimum_samples": MIN_SAMPLES,
+            "weather_model_available": self._supports_weather_model(),
+            "maximum_preheat_minutes": max_minutes,
+            "outdoor_temperature_c": outdoor_c,
+        }
+        if model is None:
+            if self.sample_count < MIN_SAMPLES:
+                result["equation"] = (
+                    f"Need {MIN_SAMPLES} samples ({self.sample_count}/{MIN_SAMPLES})"
+                )
+            else:
+                result["status"] = "fit_unavailable"
+                result["equation"] = "Model fit unavailable; using fallback estimator"
+            return result
+
+        coefficients = model["coefficients"]
+        correction = model["residual_correction"]
+        terms = [f"{coefficients[0]:.3f}"]
+        terms.append(f"{coefficients[1]:.3f} × ΔT")
+        if use_weather:
+            terms.append(
+                f"{coefficients[2]:.3f} × ΔT × max(0, 18 − T_out)/10"
+            )
+        if correction > 0:
+            terms.append(f"{correction:.3f}")
+        training_gaps = [float(sample["gap_c"]) for sample in model["training"]]
+        training_durations = [float(sample["minutes"]) for sample in model["training"]]
+        outdoor_samples = [
+            float(sample["outdoor_c"])
+            for sample in self.samples
+            if sample["outdoor_c"] is not None
+        ]
+        result.update(
+            {
+                "equation": f"y = clamp(0, {max_minutes}, " + " + ".join(terms) + ")",
+                "intercept_minutes": coefficients[0],
+                "gap_coefficient_minutes_per_c": coefficients[1],
+                "weather_interaction_coefficient": coefficients[2] if use_weather else None,
+                "positive_residual_correction_minutes": correction,
+                "training_sample_count": len(model["training"]),
+                "training_gap_range_c": [min(training_gaps), max(training_gaps)],
+                "training_duration_range_minutes": [
+                    min(training_durations), max(training_durations)
+                ],
+                "weather_sample_count": len(outdoor_samples),
+                "outdoor_temperature_range_c": (
+                    [min(outdoor_samples), max(outdoor_samples)]
+                    if outdoor_samples
+                    else None
+                ),
+                "training_mae_minutes": model["mae"],
+                "training_rmse_minutes": model["rmse"],
+                "fit_scope": "in_sample",
+            }
+        )
+        return result
+
+    def _fit_model(
+        self, use_weather: bool, max_minutes: int
+    ) -> dict[str, Any] | None:
+        """Fit the same constrained model used by predictions."""
         valid = [sample for sample in self.samples if sample["gap_c"] is not None]
         if len(valid) < MIN_SAMPLES:
             return None
-
         weather_samples = [sample for sample in valid if sample["outdoor_c"] is not None]
-        use_weather = (
-            outdoor_c is not None
-            and len(weather_samples) >= MIN_SAMPLES
-            and max(float(s["outdoor_c"]) for s in weather_samples)
-            - min(float(s["outdoor_c"]) for s in weather_samples)
-            >= 3.0
-        )
+        if use_weather and not self._supports_weather_model():
+            return None
         training = weather_samples if use_weather else valid
         if len(training) < MIN_SAMPLES:
             return None
 
         if use_weather:
             rows = [
-                [1.0, float(sample["gap_c"]), self._weather_load(float(sample["gap_c"]), float(sample["outdoor_c"]))]
+                [
+                    1.0,
+                    float(sample["gap_c"]),
+                    self._weather_load(float(sample["gap_c"]), float(sample["outdoor_c"])),
+                ]
                 for sample in training
             ]
-            features = [1.0, gap_c, self._weather_load(gap_c, float(outdoor_c))]
         else:
             rows = [[1.0, float(sample["gap_c"])] for sample in training]
-            features = [1.0, gap_c]
-
-        coefficients = _ridge_fit(rows, [float(sample["minutes"]) for sample in training])
+        coefficients = _ridge_fit(
+            rows, [float(sample["minutes"]) for sample in training]
+        )
         if coefficients is None:
             return None
         # More temperature gap or colder weather must never lower the lead time.
         for index in range(1, len(coefficients)):
             coefficients[index] = max(0.0, coefficients[index])
-        estimate = sum(coefficient * feature for coefficient, feature in zip(coefficients, features))
 
-        # A positive residual correction avoids systematically starting late; bounds prevent
-        # unstable early training from producing a negative or extreme duration.
         residuals = [
-            float(sample["minutes"]) - sum(c * x for c, x in zip(coefficients, row))
+            float(sample["minutes"])
+            - sum(coefficient * feature for coefficient, feature in zip(coefficients, row))
             for sample, row in zip(training, rows)
         ]
-        estimate += max(0.0, median(residuals))
-        return min(float(max_minutes), max(0.0, estimate))
+        correction = max(0.0, median(residuals))
+        errors = [
+            min(
+                float(max_minutes),
+                max(
+                    0.0,
+                    sum(coefficient * feature for coefficient, feature in zip(coefficients, row))
+                    + correction,
+                ),
+            )
+            - float(sample["minutes"])
+            for sample, row in zip(training, rows)
+        ]
+        mae = sum(abs(error) for error in errors) / len(errors)
+        rmse = (sum(error * error for error in errors) / len(errors)) ** 0.5
+        return {
+            "training": training,
+            "coefficients": coefficients,
+            "residual_correction": correction,
+            "mae": mae,
+            "rmse": rmse,
+        }
 
     def has_weather_model(self, outdoor_c: float | None) -> bool:
         """Whether the available training set supports an outdoor-temperature fit."""
+        return outdoor_c is not None and self._supports_weather_model()
+
+    def _supports_weather_model(self) -> bool:
+        """Whether enough outdoor samples span the range needed for weather fitting."""
         samples = [sample for sample in self.samples if sample["outdoor_c"] is not None]
         return (
-            outdoor_c is not None
-            and len(samples) >= MIN_SAMPLES
+            len(samples) >= MIN_SAMPLES
             and max(float(sample["outdoor_c"]) for sample in samples)
             - min(float(sample["outdoor_c"]) for sample in samples)
             >= 3.0

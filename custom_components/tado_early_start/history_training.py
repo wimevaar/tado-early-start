@@ -13,7 +13,8 @@ from homeassistant.const import UnitOfTemperature
 from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import TemperatureConverter
 
-from .coordinator import EarlyStartCoordinator
+from .coordinator import EarlyStartCoordinator, is_auxiliary_heating_active
+from .const import AUXILIARY_HEATING_COOLDOWN_MINUTES
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -34,9 +35,12 @@ async def async_import_history(
     climate_entity = coordinator.climate_entity
     indoor_entity = coordinator.temperature_sensor
     outdoor_entity = coordinator.outdoor_temperature_sensor
+    auxiliary_entity = coordinator.auxiliary_heating_entity
     entity_ids = [climate_entity, indoor_entity]
     if outdoor_entity:
         entity_ids.append(outdoor_entity)
+    if auxiliary_entity:
+        entity_ids.append(auxiliary_entity)
 
     start_time = dt_util.utcnow() - timedelta(days=days)
     end_time = dt_util.utcnow()
@@ -69,7 +73,7 @@ async def async_import_history(
         for state in history_by_entity.get(entity_id, []):
             if isinstance(state, State):
                 events.append((state.last_updated, entity_id, state))
-    events.sort(key=lambda event: event[0])
+    events.sort(key=lambda event: (event[0], event[1] != auxiliary_entity))
     total = len(events)
     if total == 0:
         await model_store.async_save(
@@ -88,6 +92,9 @@ async def async_import_history(
     climate_mode: str | None = None
     climate_target: float | None = None
     hvac_action: str | None = None
+    auxiliary_heating_active = False
+    auxiliary_state_known = auxiliary_entity is None
+    auxiliary_off_since: datetime | None = None
     episode: dict[str, float | datetime | None] | None = None
     previous_heating = False
     new_samples = 0
@@ -100,6 +107,13 @@ async def async_import_history(
             current_temp = _state_temperature(state)
         elif entity_id == outdoor_entity:
             outdoor_temp = _state_temperature(state)
+        elif entity_id == auxiliary_entity:
+            auxiliary_heating_active = is_auxiliary_heating_active(state)
+            auxiliary_state_known = True
+            if auxiliary_heating_active:
+                auxiliary_off_since = None
+            elif auxiliary_entity:
+                auxiliary_off_since = timestamp
         elif entity_id == climate_entity:
             climate_mode = state.state
             climate_target = _climate_target_c(state, hass)
@@ -113,11 +127,30 @@ async def async_import_history(
             and abs(climate_target - prior_target) >= 0.3
         )
 
+        if auxiliary_entity is None:
+            auxiliary_blocks_learning = False
+        elif not auxiliary_state_known or auxiliary_heating_active:
+            auxiliary_blocks_learning = True
+            auxiliary_off_since = None if auxiliary_heating_active else auxiliary_off_since
+        else:
+            if auxiliary_off_since is None:
+                auxiliary_off_since = timestamp
+            auxiliary_blocks_learning = (
+                timestamp - auxiliary_off_since
+                < timedelta(minutes=AUXILIARY_HEATING_COOLDOWN_MINUTES)
+            )
         if not was_baseline:
-            if episode is not None and (not heating or target_changed):
+            if not heating or target_changed:
                 episode = None
-            if heating and current_temp is not None and climate_target is not None and (
-                not previous_heating or target_changed
+            if heating and auxiliary_blocks_learning:
+                # Wait until supplemental heat and its residual warm-up have passed.
+                episode = None
+            if (
+                heating
+                and not auxiliary_blocks_learning
+                and current_temp is not None
+                and climate_target is not None
+                and (not previous_heating or target_changed)
             ):
                 gap = climate_target - current_temp
                 if 0.3 <= gap <= 20:
@@ -140,7 +173,7 @@ async def async_import_history(
                         new_samples += 1
                     episode = None
 
-        previous_heating = heating
+        previous_heating = heating and not auxiliary_blocks_learning
         if index % update_every == 0 or index == total:
             percent = 5 + round(90 * index / total)
             coordinator.set_history_progress(

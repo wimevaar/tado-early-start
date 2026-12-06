@@ -10,7 +10,7 @@ from uuid import uuid4
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform, UnitOfTemperature
 from homeassistant.core import HomeAssistant, ServiceCall
-from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.helpers.event import async_track_state_change_event, async_track_time_interval
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import TemperatureConverter
@@ -18,14 +18,17 @@ from homeassistant.util.unit_conversion import TemperatureConverter
 from .const import (
     ATTR_READY_AT,
     ATTR_TARGET_TEMPERATURE,
+    CALENDAR_POLL_INTERVAL_SECONDS,
     CONF_HISTORY_DAYS,
     CONF_HISTORY_TRAINING_ENABLED,
+    CONF_DRY_RUN,
     DEFAULT_HISTORY_DAYS,
     DOMAIN,
     SERVICE_CANCEL,
     SERVICE_SCHEDULE,
     UPDATE_INTERVAL_SECONDS,
 )
+from .calendar_schedule import async_update_calendar
 from .coordinator import EarlyStartCoordinator
 from .history_training import async_import_history
 
@@ -95,6 +98,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up one room's adaptive heating estimate."""
     store = Store(hass, 1, f"{DOMAIN}_{entry.entry_id}_schedules")
     model_store = Store(hass, 1, f"{DOMAIN}_{entry.entry_id}_model")
+    calendar_store = Store(hass, 1, f"{DOMAIN}_{entry.entry_id}_calendar")
     saved = await store.async_load() or {}
     model_data = await model_store.async_load() or {}
     coordinator = EarlyStartCoordinator(hass, entry, model_data.get("samples", []))
@@ -103,19 +107,32 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     for schedule_id, schedule in saved.items():
         ready_at = dt_util.parse_datetime(schedule.get("ready_at", ""))
         started_at = dt_util.parse_datetime(schedule.get("started_at", ""))
+        training_started_at = dt_util.parse_datetime(schedule.get("training_started_at", ""))
+        proposed_start_at = dt_util.parse_datetime(schedule.get("proposed_start_at", ""))
+        finished_at = dt_util.parse_datetime(schedule.get("finished_at", ""))
         if ready_at is not None and (
             schedule.get("status") == "waiting"
             or (schedule.get("status") == "running" and started_at is not None)
+            or schedule.get("status") == "dry_run"
+            or (schedule.get("status") == "dry_run_complete" and finished_at is not None)
         ):
             schedule["ready_at"] = ready_at
             if started_at is not None:
                 schedule["started_at"] = started_at
+            if training_started_at is not None:
+                schedule["training_started_at"] = training_started_at
+            if proposed_start_at is not None:
+                schedule["proposed_start_at"] = proposed_start_at
+            if finished_at is not None:
+                schedule["finished_at"] = finished_at
             schedules[schedule_id] = schedule
     entry_data: dict[str, Any] = {
         "coordinator": coordinator,
         "schedules": schedules,
         "store": store,
         "model_store": model_store,
+        "calendar_store": calendar_store,
+        "serialize_schedules": _serialize_schedules,
     }
     history_enabled = entry.options.get(
         CONF_HISTORY_TRAINING_ENABLED,
@@ -140,9 +157,34 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.data.setdefault(DOMAIN, {"entries": {}, "schedules": {}})
     hass.data[DOMAIN]["entries"][entry.entry_id] = entry_data
 
+    if coordinator.auxiliary_heating_entity:
+        async def auxiliary_state_changed(event) -> None:
+            coordinator.handle_auxiliary_state_change(event.data.get("new_state"))
+
+        entry.async_on_unload(
+            async_track_state_change_event(
+                hass, [coordinator.auxiliary_heating_entity], auxiliary_state_changed
+            )
+        )
+
+    async def calendar_tick(_now: datetime) -> None:
+        await async_update_calendar(hass, entry, entry_data)
+
+    await async_update_calendar(hass, entry, entry_data)
+    entry.async_on_unload(
+        async_track_time_interval(
+            hass,
+            calendar_tick,
+            timedelta(seconds=CALENDAR_POLL_INTERVAL_SECONDS),
+        )
+    )
+
     async def tick(_now: datetime) -> None:
         await coordinator.async_refresh()
         now = dt_util.utcnow()
+        dry_run = entry.options.get(
+            CONF_DRY_RUN, entry.data.get(CONF_DRY_RUN, False)
+        )
         for schedule in list(entry_data["schedules"].values()):
             climate_entity = schedule["climate_entity"]
             if schedule["status"] == "waiting":
@@ -153,7 +195,27 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                     outdoor_temp=data.get("outdoor_temperature"),
                 )
                 start_at = schedule["ready_at"] - timedelta(minutes=lead_minutes)
+                schedule["proposed_start_at"] = start_at
+                schedule["proposed_lead_minutes"] = lead_minutes
+                schedule["dry_run"] = bool(dry_run)
                 if now < start_at:
+                    await entry_data["store"].async_save(
+                        _serialize_schedules(entry_data["schedules"])
+                    )
+                    continue
+                if dry_run:
+                    schedule["status"] = "dry_run"
+                    schedule["simulation_started_at"] = now
+                    _LOGGER.info(
+                        "Dry run: would start %s at %s for %.1f°C (ready by %s)",
+                        climate_entity,
+                        start_at.isoformat(),
+                        schedule["target_temperature"],
+                        schedule["ready_at"].isoformat(),
+                    )
+                    await entry_data["store"].async_save(
+                        _serialize_schedules(entry_data["schedules"])
+                    )
                     continue
                 state = hass.states.get(climate_entity)
                 try:
@@ -174,6 +236,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                         blocking=True,
                     )
                     schedule["status"] = "running"
+                    schedule["dry_run"] = False
                     schedule["started_at"] = now
                     schedule["start_temperature_c"] = data.get("current_temperature")
                     schedule["outdoor_temperature_c"] = data.get("outdoor_temperature")
@@ -183,6 +246,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                         if start_temperature is not None
                         else 0.0
                     )
+                    schedule["training_started_at"] = None
+                    schedule["training_start_gap_c"] = None
+                    schedule["training_outdoor_temperature_c"] = None
+                    if not data.get("auxiliary_learning_blocked"):
+                        schedule["training_started_at"] = now
+                        schedule["training_start_gap_c"] = schedule["start_gap_c"]
+                        schedule["training_outdoor_temperature_c"] = data.get(
+                            "outdoor_temperature"
+                        )
                     _LOGGER.info(
                         "Started %s at %.1f°C for ready time %s",
                         climate_entity,
@@ -196,19 +268,42 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             elif schedule["status"] == "running":
                 data = coordinator.data or {}
                 current = data.get("current_temperature")
+                if data.get("auxiliary_learning_blocked"):
+                    schedule["training_started_at"] = None
+                    schedule["training_start_gap_c"] = None
+                    schedule["training_outdoor_temperature_c"] = None
+                elif schedule.get("training_started_at") is None and current is not None:
+                    schedule["training_started_at"] = now
+                    schedule["training_start_gap_c"] = max(
+                        0.0, schedule["target_temperature"] - current
+                    )
+                    schedule["training_outdoor_temperature_c"] = data.get(
+                        "outdoor_temperature"
+                    )
                 started_at = schedule["started_at"]
                 elapsed = max(1.0, (now - started_at).total_seconds() / 60)
                 complete = current is not None and current >= schedule["target_temperature"] - 0.05
                 missed_deadline = now >= schedule["ready_at"]
                 if complete or missed_deadline:
-                    duration = elapsed
+                    training_started_at = schedule.get("training_started_at")
+                    training_gap = schedule.get("training_start_gap_c")
+                    duration = (
+                        max(1.0, (now - training_started_at).total_seconds() / 60)
+                        if training_started_at is not None
+                        else 0.0
+                    )
                     if not complete and current is not None and coordinator.learned_rate:
-                        duration += max(0.0, schedule["target_temperature"] - current) / coordinator.learned_rate
+                        if training_started_at is not None:
+                            duration += max(
+                                0.0, schedule["target_temperature"] - current
+                            ) / coordinator.learned_rate
                     added_sample = False
-                    if complete or (current is not None and coordinator.learned_rate):
+                    if training_started_at is not None and training_gap is not None and (
+                        complete or (current is not None and coordinator.learned_rate)
+                    ):
                         added_sample = coordinator.add_training_sample(
-                            schedule.get("start_gap_c", 0.0),
-                            schedule.get("outdoor_temperature_c"),
+                            training_gap,
+                            schedule.get("training_outdoor_temperature_c"),
                             duration,
                         )
                     if added_sample:
@@ -217,12 +312,28 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                         )
                     schedule["status"] = "complete" if complete else "missed"
                     schedule["finished_at"] = now
+                    if training_started_at is None:
+                        _LOGGER.info(
+                            "Finished %s warm-up for %s without a Tado-only training window",
+                            schedule["status"],
+                            climate_entity,
+                        )
+                    else:
+                        _LOGGER.info(
+                            "Recorded %s warm-up for %s: %.1f minutes (%s)",
+                            schedule["status"],
+                            climate_entity,
+                            duration,
+                            "target reached" if complete else "deadline estimate",
+                        )
+            elif schedule["status"] == "dry_run":
+                if now >= schedule["ready_at"]:
+                    schedule["status"] = "dry_run_complete"
+                    schedule["finished_at"] = now
                     _LOGGER.info(
-                        "Recorded %s warm-up for %s: %.1f minutes (%s)",
-                        schedule["status"],
+                        "Dry run complete for %s: proposed start was %s",
                         climate_entity,
-                        duration,
-                        "target reached" if complete else "deadline estimate",
+                        schedule.get("proposed_start_at", schedule["ready_at"]).isoformat(),
                     )
             await entry_data["store"].async_save(_serialize_schedules(entry_data["schedules"]))
 
@@ -270,6 +381,21 @@ def _serialize_schedules(schedules: dict[str, dict[str, Any]]) -> dict[str, dict
             **(
                 {"started_at": schedule["started_at"].isoformat()}
                 if isinstance(schedule.get("started_at"), datetime)
+                else {}
+            ),
+            **(
+                {"training_started_at": schedule["training_started_at"].isoformat()}
+                if isinstance(schedule.get("training_started_at"), datetime)
+                else {}
+            ),
+            **(
+                {"proposed_start_at": schedule["proposed_start_at"].isoformat()}
+                if isinstance(schedule.get("proposed_start_at"), datetime)
+                else {}
+            ),
+            **(
+                {"simulation_started_at": schedule["simulation_started_at"].isoformat()}
+                if isinstance(schedule.get("simulation_started_at"), datetime)
                 else {}
             ),
             **(

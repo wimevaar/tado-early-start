@@ -28,9 +28,57 @@ and can take a while; it does not block Home Assistant startup. The **Historical
 training** sensor shows its status and processing progress. All model
 temperatures are converted to °C internally.
 
+For automatic early starts, also select that room's Tado weekly-plan calendar.
+With Tado Hijack, select the matching **Fetch Weekly Plan** button as well. The
+integration presses that button once during setup and then at most once per day,
+and checks the calendar every five minutes. It recognizes timed events whose
+summary is a temperature such as `18 °C`; if the summary has no temperature, it
+can read the JSON plan in the event description (`start`, `end`, `temperature`).
+Only a rise from the preceding contiguous setpoint creates an early start.
+Repeated equal setpoints and falling setpoints do not. Edits and deletions
+remove or update starts that have not begun yet. Once heating has started, the
+integration leaves the running warm-up alone. Events must include valid start
+and end date-times and a Celsius setpoint; all-day or unrecognized events are
+ignored. A calendar is optional, so existing entries keep their manual
+`schedule` and `cancel` behavior.
+
+If another heater can warm the same room, select its climate, switch, or
+input-boolean entity as the supplemental heater status. Learning pauses while
+it is active: no new rate samples are collected, but clean rates measured before
+it activated are retained. After it turns off, the integration waits ten
+minutes, takes a fresh temperature baseline, and resumes measuring. Recorder
+import applies the same cooldown and starts a new training segment only when it
+can confirm from Recorder that the selected entity is off. A historical partial
+segment before a boost is not extrapolated into a full-duration regression
+sample; it can contribute when the target was reached before the boost. This
+avoids discarding clean live rate measurements because of a short supplemental
+boost.
+The ten-minute cool-down is a heuristic; residual heat can still affect the
+later measured rise.
+Choose the entity before the first historical import when possible: selecting
+it later does not remove previously stored training samples or repeat an
+already completed history import. Recorder needs to retain state changes for
+the selected entity to exclude past active periods.
+The maximum preheat time is adjustable per room in integration options; calendar
+and manual schedules use the same setting (60 minutes by default, configurable
+from 15 to 360 minutes).
+Enable **Dry run** in the integration options to calculate these schedules
+without calling the Tado Hijack fetch button or changing a climate mode or
+setpoint. The **Next early start proposal** diagnostic timestamp sensor shows
+the proposed start; its attributes include the ready-by time, target
+temperature, lead time, schedule source, and status. Dry run still reads the
+selected HA calendar, but the weekly plan must already be available there.
+
 The integration creates an **Estimated heat-up time** sensor for each room.
 Its attributes show the estimate source and the number of learned warm-up
-observations.
+observations. It also creates a **Warm-up model** diagnostic sensor. Its state
+shows the active equation, such as `y = clamp(0, 60, 2.4 + 8.1 × ΔT + 1.7)`,
+where `ΔT` is the target-to-current indoor temperature gap in °C.
+When enough varied outdoor readings are available, the equation includes a
+cold-weather interaction term. Attributes show the coefficients, sample count,
+and in-sample MAE/RMSE; those error values describe fit to training data, not
+performance on unseen warm-ups. Before eight samples, the sensor reports how
+many are needed.
 
 ## How it learns
 
@@ -60,7 +108,7 @@ default). The estimate sensor exposes which method currently supplies its
 value: `weather_regression`, `regression`, `observed_heating_rate`, or
 `fallback`.
 
-## Schedule a room
+## Schedule a room manually
 
 Call `tado_early_start.schedule` from an automation. `ready_at` is the time by
 which the room should be at the requested temperature. Select one configured

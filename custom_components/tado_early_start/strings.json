@@ -3,10 +3,14 @@
     "step": {
       "user": {
         "title": "Configure a room",
-        "description": "Historical training is optional and can take a while. It runs in the background, so Home Assistant remains available; watch the Historical training sensor for progress. Up to 90 days of Recorder data can be queried.",
+        "description": "Select the Tado weekly-plan calendar for automatic early starts. For Tado Hijack, also select that room's Fetch Weekly Plan button so the plan is refreshed at setup and at most once per day. Enable dry run to calculate and show proposed start times without calling the Tado fetch button or changing climate mode/setpoint. Select a supplemental heater entity to pause training while it heats; training resumes after it has been off for ten minutes. Select it before historical training starts: previously learned samples are retained. The maximum preheat time is adjustable in the integration options. Calendar events are checked every five minutes.",
         "data": {
           "climate_entity": "tado climate entity",
           "temperature_sensor": "Room temperature sensor",
+          "calendar_entity": "Tado weekly-plan calendar (optional)",
+          "calendar_refresh_button": "Tado Fetch Weekly Plan button (optional)",
+          "dry_run": "Dry run (calculate proposals without controlling Tado)",
+          "auxiliary_heating_entity": "Supplemental heater status entity (optional)",
           "outdoor_temperature_sensor": "Outdoor temperature sensor (optional)",
           "history_training_enabled": "Train from historical data",
           "history_days": "Days of history to query"
@@ -15,7 +19,10 @@
     },
     "error": {
       "climate_not_found": "The selected climate entity is unavailable.",
-      "sensor_not_found": "The selected temperature sensor is unavailable."
+      "sensor_not_found": "The selected temperature sensor is unavailable.",
+      "calendar_not_found": "The selected calendar entity is unavailable.",
+      "button_not_found": "The selected fetch-plan button is unavailable.",
+      "auxiliary_heater_not_found": "The selected supplemental heater entity is unavailable."
     },
     "abort": {
       "already_configured": "This tado climate entity is already configured."
@@ -25,10 +32,14 @@
     "step": {
       "init": {
         "title": "Estimate settings",
-        "description": "Historical training runs in the background and can take a while. Monitor the Historical training sensor.",
+        "description": "Choose or change the Tado weekly-plan calendar, Fetch Weekly Plan button, and supplemental heater entity here. Dry run shows proposed starts without calling Tado services. Training pauses while the supplemental heater is active and resumes from a new temperature baseline after it has been off for ten minutes. The maximum preheat time for manual and calendar schedules is set below.",
         "data": {
           "fallback_minutes_per_degree": "Fallback minutes per °C",
-          "max_lead_minutes": "Maximum early-start time (minutes)",
+          "max_lead_minutes": "Maximum early-start/preheat time (minutes)",
+          "calendar_entity": "Tado weekly-plan calendar (optional)",
+          "calendar_refresh_button": "Tado Fetch Weekly Plan button (optional)",
+          "dry_run": "Dry run (calculate proposals without controlling Tado)",
+          "auxiliary_heating_entity": "Supplemental heater status entity (optional)",
           "outdoor_temperature_sensor": "Outdoor temperature sensor (optional)",
           "history_training_enabled": "Train from historical data",
           "history_days": "Days of history to query"

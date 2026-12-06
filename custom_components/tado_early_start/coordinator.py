@@ -14,6 +14,8 @@ from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import TemperatureConverter
 
 from .const import (
+    AUXILIARY_HEATING_COOLDOWN_MINUTES,
+    CONF_AUXILIARY_HEATING_ENTITY,
     CONF_CLIMATE_ENTITY,
     CONF_FALLBACK_MINUTES_PER_DEGREE,
     CONF_MAX_LEAD_MINUTES,
@@ -31,6 +33,18 @@ _MIN_VALID_RATE = 0.005  # °C/min; ignore tiny sensor noise
 _MAX_VALID_RATE = 0.20  # °C/min; ignore bad readings and direct sunlight spikes
 
 
+def is_auxiliary_heating_active(state) -> bool:
+    """Return whether an optional supplemental heater is actively heating."""
+    if state is None or state.state in ("unknown", "unavailable"):
+        return True
+    if state.state == "off":
+        return False
+    if state.entity_id.startswith("climate."):
+        action = state.attributes.get("hvac_action")
+        return action == "heating" if action is not None else state.state == "heat"
+    return state.state == "on"
+
+
 class EarlyStartCoordinator(DataUpdateCoordinator[dict[str, float | int | str | None]]):
     """Track recent room warming and estimate time to the requested setpoint."""
 
@@ -42,6 +56,10 @@ class EarlyStartCoordinator(DataUpdateCoordinator[dict[str, float | int | str | 
     ) -> None:
         self.climate_entity = entry.data[CONF_CLIMATE_ENTITY]
         self.temperature_sensor = entry.data[CONF_TEMPERATURE_SENSOR]
+        self.auxiliary_heating_entity = entry.options.get(
+            CONF_AUXILIARY_HEATING_ENTITY,
+            entry.data.get(CONF_AUXILIARY_HEATING_ENTITY),
+        )
         self.outdoor_temperature_sensor = entry.options.get(
             CONF_OUTDOOR_TEMPERATURE_SENSOR,
             entry.data.get(CONF_OUTDOOR_TEMPERATURE_SENSOR),
@@ -56,6 +74,7 @@ class EarlyStartCoordinator(DataUpdateCoordinator[dict[str, float | int | str | 
             entry.options.get(CONF_MAX_LEAD_MINUTES, DEFAULT_MAX_LEAD_MINUTES)
         )
         self._previous: tuple[datetime, float] | None = None
+        self._auxiliary_off_since: datetime | None = None
         self._rates: deque[tuple[datetime, float]] = deque(maxlen=60)
         self.model = WarmupRegression(training_samples)
         self._history_progress: dict[str, float | int | str] = {
@@ -83,6 +102,26 @@ class EarlyStartCoordinator(DataUpdateCoordinator[dict[str, float | int | str | 
             if self.outdoor_temperature_sensor
             else None
         )
+        auxiliary_state = (
+            self.hass.states.get(self.auxiliary_heating_entity)
+            if self.auxiliary_heating_entity
+            else None
+        )
+        auxiliary_heating_active = bool(
+            self.auxiliary_heating_entity
+            and is_auxiliary_heating_active(auxiliary_state)
+        )
+        if auxiliary_heating_active:
+            self._auxiliary_off_since = None
+            auxiliary_learning_blocked = True
+        elif self.auxiliary_heating_entity:
+            if self._auxiliary_off_since is None:
+                self._auxiliary_off_since = now
+            auxiliary_learning_blocked = now - self._auxiliary_off_since < timedelta(
+                minutes=AUXILIARY_HEATING_COOLDOWN_MINUTES
+            )
+        else:
+            auxiliary_learning_blocked = False
         current_temp: float | None = None
         target_temp: float | None = None
         outdoor_temp: float | None = None
@@ -116,8 +155,15 @@ class EarlyStartCoordinator(DataUpdateCoordinator[dict[str, float | int | str | 
             except (TypeError, ValueError):
                 outdoor_temp = None
 
-        sample_time = temp_state.last_updated if temp_state is not None else now
-        if current_temp is not None and (
+        sample_time = (
+            now
+            if self._previous is None or temp_state is None
+            else temp_state.last_updated
+        )
+        if auxiliary_learning_blocked:
+            # Break the sample interval, but retain clean rates from before auxiliary heat.
+            self._previous = None
+        elif current_temp is not None and (
             self._previous is None or sample_time > self._previous[0]
         ):
             if self._previous is not None:
@@ -148,6 +194,8 @@ class EarlyStartCoordinator(DataUpdateCoordinator[dict[str, float | int | str | 
             "minutes_to_target": lead,
             "rate_source": source,
             "outdoor_temperature": outdoor_temp,
+            "auxiliary_heating_active": auxiliary_heating_active,
+            "auxiliary_learning_blocked": auxiliary_learning_blocked,
             "training_samples": self.model.sample_count,
             **self._history_progress,
         }
@@ -179,6 +227,14 @@ class EarlyStartCoordinator(DataUpdateCoordinator[dict[str, float | int | str | 
                     "training_samples": self.model.sample_count,
                 }
             )
+
+    def handle_auxiliary_state_change(self, new_state) -> None:
+        """Reset the live measurement window immediately when auxiliary heat changes."""
+        self._previous = None
+        if is_auxiliary_heating_active(new_state):
+            self._auxiliary_off_since = None
+        else:
+            self._auxiliary_off_since = dt_util.utcnow()
 
     @staticmethod
     def _heating_requested(climate_state, current_temp: float, target_temp: float | None) -> bool:

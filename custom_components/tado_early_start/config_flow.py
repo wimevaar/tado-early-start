@@ -10,6 +10,10 @@ from homeassistant.helpers import selector
 
 from .const import (
     CONF_CLIMATE_ENTITY,
+    CONF_CALENDAR_ENTITY,
+    CONF_CALENDAR_REFRESH_BUTTON,
+    CONF_AUXILIARY_HEATING_ENTITY,
+    CONF_DRY_RUN,
     CONF_FALLBACK_MINUTES_PER_DEGREE,
     CONF_HISTORY_DAYS,
     CONF_HISTORY_TRAINING_ENABLED,
@@ -36,6 +40,21 @@ class TadoEarlyStartConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 errors["base"] = "climate_not_found"
             elif self.hass.states.get(user_input[CONF_TEMPERATURE_SENSOR]) is None:
                 errors["base"] = "sensor_not_found"
+            elif (
+                user_input.get(CONF_CALENDAR_ENTITY)
+                and self.hass.states.get(user_input[CONF_CALENDAR_ENTITY]) is None
+            ):
+                errors["base"] = "calendar_not_found"
+            elif (
+                user_input.get(CONF_CALENDAR_REFRESH_BUTTON)
+                and self.hass.states.get(user_input[CONF_CALENDAR_REFRESH_BUTTON]) is None
+            ):
+                errors["base"] = "button_not_found"
+            elif (
+                user_input.get(CONF_AUXILIARY_HEATING_ENTITY)
+                and self.hass.states.get(user_input[CONF_AUXILIARY_HEATING_ENTITY]) is None
+            ):
+                errors["base"] = "auxiliary_heater_not_found"
             else:
                 await self.async_set_unique_id(user_input[CONF_CLIMATE_ENTITY])
                 self._abort_if_unique_id_configured()
@@ -55,6 +74,16 @@ class TadoEarlyStartConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 vol.Required(CONF_TEMPERATURE_SENSOR): selector.EntitySelector(
                     selector.EntitySelectorConfig(domain="sensor", device_class="temperature")
                 ),
+                vol.Optional(CONF_CALENDAR_ENTITY): selector.EntitySelector(
+                    selector.EntitySelectorConfig(domain="calendar")
+                ),
+                vol.Optional(CONF_CALENDAR_REFRESH_BUTTON): selector.EntitySelector(
+                    selector.EntitySelectorConfig(domain="button")
+                ),
+                vol.Optional(CONF_AUXILIARY_HEATING_ENTITY): selector.EntitySelector(
+                    selector.EntitySelectorConfig(domain=["climate", "switch", "input_boolean"])
+                ),
+                vol.Optional(CONF_DRY_RUN, default=False): selector.BooleanSelector(),
                 vol.Optional(CONF_OUTDOOR_TEMPERATURE_SENSOR): selector.EntitySelector(
                     selector.EntitySelectorConfig(domain="sensor", device_class="temperature")
                 ),
@@ -96,6 +125,35 @@ class TadoEarlyStartOptionsFlow(config_entries.OptionsFlow):
                         CONF_MAX_LEAD_MINUTES, DEFAULT_MAX_LEAD_MINUTES
                     ),
                 ): vol.All(vol.Coerce(int), vol.Range(min=15, max=360)),
+                vol.Optional(
+                    CONF_CALENDAR_ENTITY,
+                    default=self.config_entry.options.get(
+                        CONF_CALENDAR_ENTITY,
+                        self.config_entry.data.get(CONF_CALENDAR_ENTITY),
+                    ),
+                ): selector.EntitySelector(selector.EntitySelectorConfig(domain="calendar")),
+                vol.Optional(
+                    CONF_CALENDAR_REFRESH_BUTTON,
+                    default=self.config_entry.options.get(
+                        CONF_CALENDAR_REFRESH_BUTTON,
+                        self.config_entry.data.get(CONF_CALENDAR_REFRESH_BUTTON),
+                    ),
+                ): selector.EntitySelector(selector.EntitySelectorConfig(domain="button")),
+                vol.Optional(
+                    CONF_AUXILIARY_HEATING_ENTITY,
+                    default=self.config_entry.options.get(
+                        CONF_AUXILIARY_HEATING_ENTITY,
+                        self.config_entry.data.get(CONF_AUXILIARY_HEATING_ENTITY),
+                    ),
+                ): selector.EntitySelector(
+                    selector.EntitySelectorConfig(domain=["climate", "switch", "input_boolean"])
+                ),
+                vol.Required(
+                    CONF_DRY_RUN,
+                    default=self.config_entry.options.get(
+                        CONF_DRY_RUN, self.config_entry.data.get(CONF_DRY_RUN, False)
+                    ),
+                ): selector.BooleanSelector(),
                 vol.Optional(
                     CONF_OUTDOOR_TEMPERATURE_SENSOR,
                     default=self.config_entry.options.get(
