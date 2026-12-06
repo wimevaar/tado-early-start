@@ -25,7 +25,7 @@
           "observation": "Observation",
           "paused": "Paused",
           "dry_run": "Dry run",
-          "vacation_blocked": "Vacation permission missing or blocked",
+          "vacation_blocked": "Heating permission is off, unknown, or stale",
           "home_unconfirmed": "Home permission unconfirmed",
           "storage_unavailable": "Storage unavailable",
           "unsupported_hijack_route": "Hijack cloud route or action unavailable",
@@ -112,7 +112,7 @@
           "outdoor_temperature_sensor": "Outdoor temperature source (optional)",
           "history_training_enabled": "Import historical training data",
           "history_days": "Maximum Recorder lookback (days)",
-          "operator_gate_entity": "Vacation or block signal (on blocks heating)",
+          "operator_gate_entity": "Heating permission switch (on = heating allowed)",
           "active_control": "Enable automatic timed heating",
           "enable_plan_refresh": "Enable automatic plan refresh",
           "presence_entity": "Fallback presence entity",
@@ -131,7 +131,8 @@
           "history_training_enabled": "Learn from clean temperature rises in the selected Recorder period, even when the room did not reach its setpoint. While enabled, use the room's Retrain from history button to import this period again. Turning this off skips historical imports; live training remains available.",
           "history_days": "Maximum lookback window. Only Recorder data actually retained within this period is imported. No usable history means no historical samples; live training can still begin later.",
           "active_control": "Uses the configured maximum warm-up time and Away action.",
-          "presence_entity": "Used when tado presence is unavailable. Home or on means present."
+          "presence_entity": "Used when tado presence is unavailable. Home or on means present.",
+          "operator_gate_entity": "Heating and training are allowed only while this entity is on. Off or unavailable state blocks both; automatic heating also requires a fresh state."
         }
       }
     },
