@@ -35,6 +35,9 @@ historical heating-rate measurements and automatically reprocesses Recorder
 data once after upgrading. Release 0.2.6 refines which clean rises are accepted.
 Release 0.2.8 shows the integration under Integrations, keeps a durable last
 calendar-sync timestamp, and explains the warm-up equation in plain language.
+Release 0.2.9 estimates time to the next valid calendar target without applying
+the schedule-start limit, and keeps the model equation visible after the target
+has been reached.
 You can also use the room's **Retrain from history** button to repeat the import
 for the configured lookback period. It replaces imported rate measurements
 without deleting live or completed warm-up samples.
@@ -119,15 +122,20 @@ the proposed start; its attributes include the ready-by time, target
 temperature, lead time, schedule source, and status. Dry run still reads the
 selected HA calendar, but the weekly plan must already be available there.
 
-The integration creates an **Estimated heat-up time** sensor for each room.
-Its attributes show the estimate source and the number of learned warm-up
-observations. The **Warm-up model** diagnostic sensor shows the model equation
-and explains it in its attributes: `y` is predicted minutes before the cap,
-`ΔT` is target temperature minus room temperature in °C, and `T_out` is outdoor
-temperature in °C. For a historical heating-rate model, the minutes-per-degree
-coefficient is the reciprocal of the median learned rate. The explanation also
-states which estimator currently supplies the live value; for example, it can
-say that no preheat is needed because the room is already at its target.
+The **Estimated heat-up time** sensor uses the next valid calendar block's
+temperature when a calendar is configured and synchronized. Without a usable
+calendar target, it uses the current Tado target. The estimate is the expected
+time from the current room temperature to that target and is not capped by the
+maximum preheat setting. That setting limits how early the integration starts
+heating before a scheduled ready time.
+
+The **Warm-up model** diagnostic sensor shows the fitted model equation even
+when the current Tado target is already reached. Its attributes explain the
+equation: `y` is predicted warm-up time in minutes, `ΔT` is target temperature
+minus room temperature in °C, and `T_out` is outdoor temperature in °C. For a
+historical heating-rate model, the minutes-per-degree coefficient is the
+reciprocal of the median learned rate. Current estimate status is shown
+separately from the model equation.
 
 When enough varied outdoor readings are available, the regression equation
 includes a cold-weather interaction term. The attributes show what each
@@ -163,8 +171,8 @@ After eight valid warm-up observations, it fits a small ridge regression in
 plain Python. The base model predicts duration from the indoor-to-target gap.
 Once there are at least eight runs with outdoor readings spanning at least
 3 °C, the model also uses a cold-weather interaction with the indoor-to-target
-gap. No external machine-learning package is required. Predictions are capped
-at the configured maximum lead time.
+gap. No external machine-learning package is required. The maximum lead setting
+caps scheduled start times, not the Estimated heat-up time sensor.
 
 Until there are enough training observations, it falls back to the recent
 observed heating rate, then the median of historical Tado-only temperature-rise
@@ -223,7 +231,8 @@ force a mode or setpoint restoration at that time.
 - Missed-deadline runs are approximate labels based on the observed rate, so
   they are less reliable than runs where the target was reached.
 - Heat-up time also depends on ventilation, occupancy, heating output, and
-  thermal mass. The estimate is a guide, bounded by the maximum lead setting.
+  thermal mass. The estimate is a guide. Scheduled starts are bounded by the
+  maximum lead setting; the diagnostic estimate is not.
 
 ## Run the calendar logic tests
 
