@@ -105,6 +105,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     calendar_store = Store(hass, 1, f"{DOMAIN}_{entry.entry_id}_calendar")
     saved = await store.async_load() or {}
     model_data = await model_store.async_load() or {}
+    calendar_data = await calendar_store.async_load() or {}
     coordinator = EarlyStartCoordinator(
         hass,
         entry,
@@ -151,8 +152,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     calendar_entity = configured_calendar(entry)
     entry_data["calendar_entity"] = calendar_entity
     coordinator.async_set_updated_data(
-        {**(coordinator.data or {}), "calendar_entity": calendar_entity}
+        {
+            **(coordinator.data or {}),
+            "calendar_entity": calendar_entity,
+            "calendar_last_sync": calendar_data.get("last_sync"),
+        }
     )
+    entry_data["calendar_last_sync"] = calendar_data.get("last_sync")
     history_enabled = entry.options.get(
         CONF_HISTORY_TRAINING_ENABLED,
         entry.data.get(CONF_HISTORY_TRAINING_ENABLED, True),
