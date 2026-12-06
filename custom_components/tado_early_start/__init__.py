@@ -52,8 +52,8 @@ async def async_setup(hass, config):
         )
         now = dt_util.utcnow()
         target = call.data.get(ATTR_TARGET_TEMPERATURE)
-        if not now < ready <= now + timedelta(days=7) or not number(target, 5, 35):
-            raise HomeAssistantError("Specify a target of 5–35 °C and a future time within seven days")
+        if not now < ready <= now + timedelta(days=7) or not number(target, 5, 30):
+            raise HomeAssistantError("Specify a target of 5–30 °C and a future time within seven days")
         failures = []
         for room in selected(call):
             try:
@@ -90,6 +90,7 @@ async def async_setup_entry(hass, entry):
     for entity_id in (
         coordinator.climate_entity, coordinator.temperature_sensor,
         coordinator.outdoor_temperature_sensor, coordinator.auxiliary_heating_entity,
+        entry.options.get("home_permission_entity"), entry.options.get("operator_gate_entity"),
     ):
         source = registry.async_get(entity_id) if entity_id else None
         sources.append(source.id if source else entity_id)
@@ -148,14 +149,19 @@ async def async_setup_entry(hass, entry):
     async def refresh_calendar(_event=None):
         await async_update_calendar(hass, entry, entry_data)
 
+    tick_lock = asyncio.Lock()
+
     async def tick(_now=None):
-        await coordinator.async_refresh()
-        await room.evaluate()
-        if room.closed:
+        if tick_lock.locked() or room.closed:
             return
-        duration, rate = room.observe_training(live)
-        if duration or rate:
-            await commit_training(entry_data, [duration] if duration else [], [rate] if rate else [])
+        async with tick_lock:
+            await coordinator.async_refresh()
+            await room.evaluate()
+            if room.closed:
+                return
+            duration, rate = room.observe_training(live)
+            if duration or rate:
+                await commit_training(entry_data, [duration] if duration else [], [rate] if rate else [])
 
     @callback
     def queue_refresh(event):
@@ -195,9 +201,12 @@ async def async_setup_entry(hass, entry):
 async def async_unload_entry(hass, entry):
     entries = hass.data[DOMAIN]["entries"]
     entry_data = entries[entry.entry_id]
+    room = entry_data["room"]
+    room.closed = True
     if not await hass.config_entries.async_unload_platforms(entry, _PLATFORMS):
+        room.closed = False
         return False
-    close = hass.async_create_task(entry_data["room"].close())
+    close = hass.async_create_task(room.close())
     tasks = set(entry_data["tasks"])
     if history_task := entry_data.get("history_import_task"):
         tasks.add(history_task)

@@ -47,11 +47,11 @@ def temperature_state_to_c(state: State | None) -> float | None:
         value = attributes.get("temperature")
         unit = attributes.get(
             "temperature_unit",
-            attributes.get("unit_of_measurement", UnitOfTemperature.CELSIUS),
+            attributes.get("unit_of_measurement"),
         )
     else:
         value = state.state
-        unit = attributes.get("unit_of_measurement", UnitOfTemperature.CELSIUS)
+        unit = attributes.get("unit_of_measurement")
     try:
         return TemperatureConverter.convert(
             float(value), unit, UnitOfTemperature.CELSIUS
@@ -62,14 +62,14 @@ def temperature_state_to_c(state: State | None) -> float | None:
 
 def is_auxiliary_heating_active(state) -> bool:
     """Return whether an optional supplemental heater is actively heating."""
-    if state is None or state.state in ("unknown", "unavailable"):
+    if state is None or state.state in ("unknown", "unavailable") or state.attributes.get("restored"):
         return True
     if state.state == "off":
         return False
     if state.entity_id.startswith("climate."):
         action = state.attributes.get("hvac_action")
-        return action == "heating" if action is not None else state.state == "heat"
-    return state.state == "on"
+        return action != "idle"
+    return state.state != "off"
 
 
 class EarlyStartCoordinator(DataUpdateCoordinator[dict[str, float | int | str | None]]):
@@ -158,15 +158,7 @@ class EarlyStartCoordinator(DataUpdateCoordinator[dict[str, float | int | str | 
         current_temp: float | None = None
         target_temp: float | None = None
         outdoor_temp: float | None = None
-        if temp_state is not None:
-            try:
-                current_temp = TemperatureConverter.convert(
-                    float(temp_state.state),
-                    temp_state.attributes.get("unit_of_measurement", UnitOfTemperature.CELSIUS),
-                    UnitOfTemperature.CELSIUS,
-                )
-            except (TypeError, ValueError):
-                current_temp = None
+        current_temp = temperature_state_to_c(temp_state)
         if climate_state is not None:
             try:
                 target_temp = TemperatureConverter.convert(
@@ -311,7 +303,7 @@ class EarlyStartCoordinator(DataUpdateCoordinator[dict[str, float | int | str | 
         if len({sample["ended_at"][:10] for sample in history}) < 2:
             history = []
         self.set_historical_rates(history)
-        self.model = WarmupRegression(samples["samples"], self.fallback_minutes_per_degree)
+        self.model = WarmupRegression(samples["samples"], self.fallback_minutes_per_degree, samples["rates"])
 
     def set_historical_rates(self, samples: list[dict]) -> None:
         """Replace the historical clean heating-rate observations."""

@@ -49,7 +49,10 @@ class RefreshBudget:
                 return "invalid_refresh_button"
             if not room.adapter.plan_budget(now, room.started):
                 return "refresh_budget_unavailable"
-            if source.config_entry_id in self.inflight:
+            if source.config_entry_id in self.inflight or any(
+                entry_id == source.config_entry_id and now < pressed + timedelta(seconds=60)
+                for (entry_id, _), (pressed, _) in self.pending.items()
+            ):
                 return "refresh_in_progress"
             try:
                 if self.attempts is None:

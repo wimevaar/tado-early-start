@@ -18,9 +18,10 @@ class WarmupRegression:
     weather variation it falls back to a two-feature indoor-only fit.
     """
 
-    def __init__(self, samples: list[dict[str, Any]] | None = None, fallback: float = 12.0) -> None:
+    def __init__(self, samples: list[dict[str, Any]] | None = None, fallback: float = 12.0, rates: list[dict] | None = None) -> None:
         self.samples: list[dict[str, Any]] = []
         self.fallback = fallback
+        self.rates = rates or []
         self._validated = None
         for sample in samples or []:
             try:
@@ -293,6 +294,15 @@ class WarmupRegression:
         test = [sample for day in dates[cut:] for sample in groups[day]]
         if len(train) < 8 or len(test) < 4:
             return {}
+        cutoff = max(row["ended_at"] for row in train)
+        known_rates = [row for row in self.rates if row["ended_at"] <= cutoff]
+        training_rates = []
+        for source in ("live", "recorder"):
+            subset = [row for row in known_rates if row["source"] == source]
+            if len(subset) >= 3 and len({row["ended_at"][:10] for row in subset}) >= 2:
+                training_rates = [row["rate_c_per_minute"] for row in subset]
+                break
+        baseline_factor = 1 / median(training_rates) if training_rates else self.fallback
         selected = {}
         simpler = None
         for weather in (False, True):
@@ -306,17 +316,24 @@ class WarmupRegression:
             errors, baseline_errors = [], []
             for row in testing:
                 gap, outdoor, minutes = row["gap_c"], row["outdoor_c"], row["minutes"]
-                predicted = self._evaluate_fit(fitted, gap, outdoor)
+                baseline = gap * baseline_factor
+                if simpler and simpler["gap_range"][0] <= gap <= simpler["gap_range"][1]:
+                    baseline = self._evaluate_fit(simpler, gap, outdoor)
+                lower, upper = fitted["gap_range"]
+                in_range = lower <= gap <= upper
+                if weather:
+                    cold, warm = fitted["outdoor_range"]
+                    in_range = in_range and cold <= outdoor <= warm
+                predicted = self._evaluate_fit(fitted, gap, outdoor) if in_range else baseline
                 if not isfinite(predicted) or predicted <= 0:
                     break
-                baseline = self._evaluate_fit(simpler, gap, outdoor) if simpler else gap * self.fallback
                 errors.append(abs(minutes - predicted))
                 baseline_errors.append(abs(minutes - baseline))
             if len(errors) != len(testing):
                 continue
             mae = sum(errors) / len(errors)
             baseline_mae = sum(baseline_errors) / len(baseline_errors)
-            if mae > 20 or mae > 0.9 * baseline_mae:
+            if baseline_mae <= 0 or mae > 20 or mae > 0.9 * baseline_mae:
                 continue
             qualified = [row for row in self.samples if not weather or row["outdoor_c"] is not None]
             final = self._fit(qualified, weather)

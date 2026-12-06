@@ -2,6 +2,7 @@
 
 from datetime import timedelta, timezone
 from dataclasses import replace
+import asyncio
 import logging
 
 from homeassistant.util import dt as dt_util
@@ -64,15 +65,16 @@ async def _update(hass, entry_data, entity_id, force_refresh):
     elif state is not None and state.state not in ("unknown", "unavailable"):
         tz = dt_util.get_time_zone(hass.config.time_zone)
         try:
-            result = await hass.services.async_call(
-                "calendar", "get_events",
-                {
-                    "entity_id": entity_id,
-                    "start_date_time": (now - timedelta(days=1)).isoformat(),
-                    "end_date_time": (now + timedelta(days=7)).isoformat(),
-                },
-                blocking=True, return_response=True,
-            )
+            async with asyncio.timeout(10):
+                result = await hass.services.async_call(
+                    "calendar", "get_events",
+                    {
+                        "entity_id": entity_id,
+                        "start_date_time": (now - timedelta(days=1)).isoformat(),
+                        "end_date_time": (now + timedelta(days=7)).isoformat(),
+                    },
+                    blocking=True, return_response=True,
+                )
             payload = result.get(entity_id, result)
             raw = payload["events"]
             if not isinstance(raw, list):
@@ -136,9 +138,11 @@ async def _update(hass, entry_data, entity_id, force_refresh):
                     "climate_entity": thermostat.climate_entity, "calendar_entity": entity_id,
                 }
                 changed = True
-            if (changed or status == "ok") and not room.storage_failed:
-                if status == "ok":
-                    room.state["calendar_last_sync"] = now.isoformat()
+            previous_sync = stamp(room.state.get("calendar_last_sync"))
+            if status == "ok" and (changed or not fresh(previous_sync, now, 60)):
+                room.state["calendar_last_sync"] = now.isoformat()
+                changed = True
+            if changed and not room.storage_failed:
                 await room.save()
         target = next((event for event in events or [] if event.start > now), None)
         thermostat.async_set_updated_data({

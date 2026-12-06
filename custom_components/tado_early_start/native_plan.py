@@ -67,6 +67,10 @@ def expand_plan(attributes, now, tz):
     result = []
     for offset in range(-1, 8):
         day = today + timedelta(days=offset)
+        start_day = _instant(day, 0, tz)
+        end_day = _instant(day, 1440, tz)
+        if start_day is None or end_day is None or end_day - start_day != timedelta(days=1):
+            continue
         blocks = [
             Block(_instant(day, start, tz), _instant(day, end, tz), target)
             for start, end, target in parsed[slots[day.weekday()]]

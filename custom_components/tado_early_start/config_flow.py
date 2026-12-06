@@ -6,7 +6,7 @@ import voluptuous as vol
 
 from homeassistant import config_entries
 from homeassistant.core import callback
-from homeassistant.helpers import selector
+from homeassistant.helpers import entity_registry as er, selector
 
 from .hijack_adapter import HijackRoom
 from .const import (
@@ -118,7 +118,11 @@ class TadoEarlyStartOptionsFlow(config_entries.OptionsFlow):
         errors = {}
         if user_input is not None:
             if user_input.get("active_control"):
-                hijack = HijackRoom(self.hass, self.config_entry.data[CONF_CLIMATE_ENTITY])
+                registry = er.async_get(self.hass)
+                binding = self.config_entry.options.get("confirmed_climate_id")
+                existing = registry.async_get(binding) if binding else None
+                climate = existing.entity_id if existing else self.config_entry.data[CONF_CLIMATE_ENTITY]
+                hijack = HijackRoom(self.hass, climate)
                 entry = hijack.registry_entry
                 gates = [self.hass.states.get(user_input.get(key, "")) for key in ("home_permission_entity", "operator_gate_entity")]
                 if not entry or not self.hass.services.has_service("tado_hijack", "set_mode"):

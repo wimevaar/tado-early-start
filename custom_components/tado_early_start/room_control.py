@@ -1,6 +1,7 @@
 """Durable, fail-closed scheduling and dispatch for one room."""
 
 import asyncio
+from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
@@ -12,7 +13,7 @@ from homeassistant.util import dt as dt_util
 from .const import CONF_DRY_RUN
 from .coordinator import temperature_state_to_c
 from .hijack_adapter import HijackRoom, fresh, number, reported, stamp
-from .room_runtime import select_opportunity, timer_minutes, zone_clear
+from .room_runtime import select_opportunity, timer_minutes
 
 _TERMINAL = {"cancelled", "expired", "sent", "skipped", "interrupted"}
 
@@ -93,13 +94,14 @@ class Room:
         self.native_calendar_id = None
         self.native_rises = set()
         self.calendar_revision = None
+        self.training_scope = None
 
     def option(self, key, default=None):
         return self.entry.options.get(key, self.entry.data.get(key, default))
 
     async def save(self):
         payload = {
-            **self.state,
+            **deepcopy(self.state),
             "records": {
                 key: {
                     k: record.get(k)
@@ -379,6 +381,7 @@ class Room:
                 "request_id": str(uuid4()), "schedule_id": key,
                 "status": "prepared", "command_at": now.isoformat(),
                 "target_c": target, "requested_minutes": duration,
+                "ready_at": record["ready_at"].isoformat(),
             }
             record["status"] = "sent"
             self.state["journal"] = journal
@@ -433,11 +436,34 @@ class Room:
         ):
             collector.reset()
             return None, None
-        _, rate = collector.observe(
-            at, data.get("current_temperature"), data.get("target_temperature"),
+        evidence = self.adapter.evidence(now, self.started)
+        if evidence.supported and not evidence.home:
+            collector.reset()
+            return None, None
+        journal = self.state.get("journal")
+        scope = "schedule"
+        target = data.get("target_temperature")
+        if journal:
+            expiry = stamp(journal.get("observed_expiry"))
+            ready = stamp(journal.get("ready_at"))
+            if (
+                journal["status"] != "timer_observed" or not expiry or not ready or at > min(ready, expiry)
+                or not evidence.observed_timer or abs((expiry - evidence.observed_timer).total_seconds()) > 60
+                or not number(target, journal["target_c"] - 0.05, journal["target_c"] + 0.05)
+            ):
+                collector.reset()
+                return None, None
+            scope = journal["request_id"]
+        elif climate.state != "auto" or (evidence.supported and evidence.held):
+            collector.reset()
+            return None, None
+        if scope != self.training_scope:
+            collector.reset()
+            self.training_scope = scope
+        return collector.observe(
+            at, data.get("current_temperature"), target,
             data.get("outdoor_temperature"), True,
         )
-        return None, rate
 
     async def close(self):
         self.closed = True
