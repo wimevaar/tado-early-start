@@ -253,6 +253,7 @@ class CalendarSyncSensor(CoordinatorEntity[EarlyStartCoordinator], SensorEntity)
         data = self.coordinator.data or {}
         return {
             "message": data.get("calendar_sync_message", "Waiting for the first calendar check."),
+            "calendar_entity": data.get("calendar_entity"),
             "event_count": data.get("calendar_event_count", 0),
             "invalid_event_count": data.get("calendar_invalid_event_count", 0),
             "last_fetch_attempt": data.get("calendar_last_fetch_attempt"),

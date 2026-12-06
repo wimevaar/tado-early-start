@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+import asyncio
 import logging
 from typing import Any
 from uuid import uuid4
@@ -135,9 +136,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         "schedules": schedules,
         "store": store,
         "model_store": model_store,
+        "model_data": model_data,
+        "model_store_lock": asyncio.Lock(),
         "calendar_store": calendar_store,
         "serialize_schedules": _serialize_schedules,
     }
+    # Resolve optional calendar settings once per entry setup. All listeners and
+    # polls use the same snapshot; option changes trigger an entry reload.
+    calendar_entity = configured_calendar(entry)
+    entry_data["calendar_entity"] = calendar_entity
+    coordinator.async_set_updated_data(
+        {**(coordinator.data or {}), "calendar_entity": calendar_entity}
+    )
     history_enabled = entry.options.get(
         CONF_HISTORY_TRAINING_ENABLED,
         entry.data.get(CONF_HISTORY_TRAINING_ENABLED, True),
@@ -175,7 +185,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         await async_update_calendar(hass, entry, entry_data)
 
     await async_update_calendar(hass, entry, entry_data)
-    calendar_entity = configured_calendar(entry)
     if calendar_entity:
         async def calendar_state_changed(event) -> None:
             await async_sync_calendar_schedules(
@@ -325,9 +334,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                             duration,
                         )
                     if added_sample:
-                        await entry_data["model_store"].async_save(
-                            {"samples": coordinator.training_samples}
-                        )
+                        async with entry_data["model_store_lock"]:
+                            entry_data["model_data"]["samples"] = coordinator.training_samples
+                            await entry_data["model_store"].async_save(
+                                dict(entry_data["model_data"])
+                            )
                     schedule["status"] = "complete" if complete else "missed"
                     schedule["finished_at"] = now
                     if training_started_at is None:
@@ -370,7 +381,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             )
         )
         history_task = hass.async_create_task(
-            async_import_history(hass, coordinator, model_store, history_days),
+            async_import_history(
+                hass,
+                coordinator,
+                model_store,
+                history_days,
+                entry_data["model_data"],
+                entry_data["model_store_lock"],
+            ),
             f"{DOMAIN}_{entry.entry_id}_history_import",
         )
         entry.async_on_unload(history_task.cancel)

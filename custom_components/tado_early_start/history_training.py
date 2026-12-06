@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 from functools import partial
 import asyncio
 import logging
+from typing import Any
 
 from homeassistant.components.recorder import get_instance, history
 from homeassistant.core import HomeAssistant, State
@@ -28,6 +29,8 @@ async def async_import_history(
     coordinator: EarlyStartCoordinator,
     model_store,
     days: int,
+    model_data: dict[str, Any] | None = None,
+    model_store_lock: asyncio.Lock | None = None,
 ) -> None:
     """Query Recorder in its executor and report parse progress as it proceeds."""
     if "recorder" not in hass.config.components:
@@ -80,8 +83,8 @@ async def async_import_history(
     events.sort(key=lambda event: (event[0], event[1] != auxiliary_entity))
     total = len(events)
     if total == 0:
-        await model_store.async_save(
-            {"samples": coordinator.training_samples, "history_imported": True}
+        await _async_save_model(
+            model_store, coordinator, model_data, model_store_lock, imported=True
         )
         coordinator.set_history_progress(
             "complete", 100, new_samples=0, message="No matching history was found."
@@ -102,97 +105,134 @@ async def async_import_history(
     episode: dict[str, float | datetime | None] | None = None
     previous_heating = False
     new_samples = 0
-    update_every = max(1, total // 20)
+    update_every = max(1, total // 100)
+    starting_samples = coordinator.training_samples
+    processed = 0
 
-    for index, (timestamp, entity_id, state) in enumerate(events, start=1):
-        was_baseline = timestamp < start_time
-        prior_target = climate_target
-        if entity_id == indoor_entity:
-            current_temp = _state_temperature(state)
-        elif entity_id == outdoor_entity:
-            outdoor_temp = _state_temperature(state)
-        elif entity_id == auxiliary_entity:
-            auxiliary_heating_active = is_auxiliary_heating_active(state)
-            auxiliary_state_known = True
-            if auxiliary_heating_active:
-                auxiliary_off_since = None
-            elif auxiliary_entity:
-                auxiliary_off_since = timestamp
-        elif entity_id == climate_entity:
-            climate_mode = state.state
-            climate_target = _climate_target_c(state, hass)
-            hvac_action = state.attributes.get("hvac_action")
+    try:
+        for index, (timestamp, entity_id, state) in enumerate(events, start=1):
+            processed = index
+            was_baseline = timestamp < start_time
+            prior_target = climate_target
+            if entity_id == indoor_entity:
+                current_temp = _state_temperature(state)
+            elif entity_id == outdoor_entity:
+                outdoor_temp = _state_temperature(state)
+            elif entity_id == auxiliary_entity:
+                auxiliary_heating_active = is_auxiliary_heating_active(state)
+                auxiliary_state_known = True
+                if auxiliary_heating_active:
+                    auxiliary_off_since = None
+                elif auxiliary_entity:
+                    auxiliary_off_since = timestamp
+            elif entity_id == climate_entity:
+                climate_mode = state.state
+                climate_target = _climate_target_c(state, hass)
+                hvac_action = state.attributes.get("hvac_action")
 
-        heating = _heating_requested(climate_mode, climate_target, hvac_action, current_temp)
-        target_changed = (
-            entity_id == climate_entity
-            and prior_target is not None
-            and climate_target is not None
-            and abs(climate_target - prior_target) >= 0.3
-        )
-
-        if auxiliary_entity is None:
-            auxiliary_blocks_learning = False
-        elif not auxiliary_state_known or auxiliary_heating_active:
-            auxiliary_blocks_learning = True
-            auxiliary_off_since = None if auxiliary_heating_active else auxiliary_off_since
-        else:
-            if auxiliary_off_since is None:
-                auxiliary_off_since = timestamp
-            auxiliary_blocks_learning = (
-                timestamp - auxiliary_off_since
-                < timedelta(minutes=AUXILIARY_HEATING_COOLDOWN_MINUTES)
-            )
-        if not was_baseline:
-            if not heating or target_changed:
-                episode = None
-            if heating and auxiliary_blocks_learning:
-                # Wait until supplemental heat and its residual warm-up have passed.
-                episode = None
-            if (
-                heating
-                and not auxiliary_blocks_learning
-                and current_temp is not None
+            heating = _heating_requested(climate_mode, climate_target, hvac_action, current_temp)
+            target_changed = (
+                entity_id == climate_entity
+                and prior_target is not None
                 and climate_target is not None
-                and (not previous_heating or target_changed)
-            ):
-                gap = climate_target - current_temp
-                if 0.3 <= gap <= 20:
-                    episode = {
-                        "started_at": timestamp,
-                        "start_gap_c": gap,
-                        "outdoor_c": outdoor_temp,
-                        "target_c": climate_target,
-                    }
-            if episode is not None and current_temp is not None:
-                episode_target = float(episode["target_c"])
-                started_at = episode["started_at"]
-                elapsed = (timestamp - started_at).total_seconds() / 60
-                if current_temp >= episode_target - 0.05 and 1 <= elapsed <= 360:
-                    if coordinator.add_training_sample(
-                        float(episode["start_gap_c"]),
-                        episode["outdoor_c"],
-                        elapsed,
-                    ):
-                        new_samples += 1
-                    episode = None
-
-        previous_heating = heating and not auxiliary_blocks_learning
-        if index % update_every == 0 or index == total:
-            percent = 5 + round(90 * index / total)
-            coordinator.set_history_progress(
-                "processing",
-                percent,
-                processed=index,
-                total=total,
-                new_samples=new_samples,
-                message=f"Processed {index} of {total} recorded state changes.",
+                and abs(climate_target - prior_target) >= 0.3
             )
-            await asyncio.sleep(0)
 
-    await model_store.async_save(
-        {"samples": coordinator.training_samples, "history_imported": True}
-    )
+            if auxiliary_entity is None:
+                auxiliary_blocks_learning = False
+            elif not auxiliary_state_known or auxiliary_heating_active:
+                auxiliary_blocks_learning = True
+                auxiliary_off_since = None if auxiliary_heating_active else auxiliary_off_since
+            else:
+                if auxiliary_off_since is None:
+                    auxiliary_off_since = timestamp
+                auxiliary_blocks_learning = (
+                    timestamp - auxiliary_off_since
+                    < timedelta(minutes=AUXILIARY_HEATING_COOLDOWN_MINUTES)
+                )
+            if not was_baseline:
+                if not heating or target_changed:
+                    episode = None
+                if heating and auxiliary_blocks_learning:
+                    # Wait until supplemental heat and its residual warm-up have passed.
+                    episode = None
+                if (
+                    heating
+                    and not auxiliary_blocks_learning
+                    and current_temp is not None
+                    and climate_target is not None
+                    and (not previous_heating or target_changed)
+                ):
+                    gap = climate_target - current_temp
+                    if 0.3 <= gap <= 20:
+                        episode = {
+                            "started_at": timestamp,
+                            "start_gap_c": gap,
+                            "outdoor_c": outdoor_temp,
+                            "target_c": climate_target,
+                        }
+                if episode is not None and current_temp is not None:
+                    episode_target = float(episode["target_c"])
+                    started_at = episode["started_at"]
+                    elapsed = (timestamp - started_at).total_seconds() / 60
+                    if current_temp >= episode_target - 0.05 and 1 <= elapsed <= 360:
+                        if coordinator.add_training_sample(
+                            float(episode["start_gap_c"]),
+                            episode["outdoor_c"],
+                            elapsed,
+                        ):
+                            new_samples += 1
+                        episode = None
+
+            previous_heating = heating and not auxiliary_blocks_learning
+            if index % update_every == 0 or index == total:
+                percent = 5 + round(90 * index / total)
+                coordinator.set_history_progress(
+                    "processing",
+                    percent,
+                    processed=index,
+                    total=total,
+                    new_samples=new_samples,
+                    message=f"Processed {index} of {total} recorded state changes.",
+                )
+                await asyncio.sleep(0)
+    except asyncio.CancelledError:
+        coordinator.model.samples = starting_samples
+        coordinator.set_history_progress(
+            "cancelled",
+            5 + round(90 * processed / total),
+            processed=processed,
+            total=total,
+            message="Historical training was interrupted and can be retried after setup.",
+        )
+        raise
+    except Exception:  # noqa: BLE001 - expose failures instead of leaving a stale processing state
+        coordinator.model.samples = starting_samples
+        coordinator.set_history_progress(
+            "error",
+            5 + round(90 * processed / total),
+            processed=processed,
+            total=total,
+            message="Historical training stopped unexpectedly; see the Home Assistant log.",
+        )
+        _LOGGER.exception("Could not process Recorder history for %s", climate_entity)
+        return
+
+    try:
+        await _async_save_model(
+            model_store, coordinator, model_data, model_store_lock, imported=True
+        )
+    except Exception:  # noqa: BLE001 - make persistence failures visible as well
+        coordinator.set_history_progress(
+            "error",
+            95,
+            processed=total,
+            total=total,
+            new_samples=new_samples,
+            message="Historical training could not be saved; see the Home Assistant log.",
+        )
+        _LOGGER.exception("Could not save Recorder training results for %s", climate_entity)
+        return
     coordinator.set_history_progress(
         "complete",
         100,
@@ -207,6 +247,30 @@ async def async_import_history(
         climate_entity,
         days,
     )
+
+
+async def _async_save_model(
+    model_store,
+    coordinator: EarlyStartCoordinator,
+    model_data: dict[str, Any] | None,
+    model_store_lock: asyncio.Lock | None,
+    *,
+    imported: bool = False,
+) -> None:
+    """Persist samples while keeping existing model metadata intact."""
+    if model_data is None:
+        model_data = {}
+    if model_store_lock is None:
+        model_data["samples"] = coordinator.training_samples
+        if imported:
+            model_data["history_imported"] = True
+        await model_store.async_save(dict(model_data))
+        return
+    async with model_store_lock:
+        model_data["samples"] = coordinator.training_samples
+        if imported:
+            model_data["history_imported"] = True
+        await model_store.async_save(dict(model_data))
 
 
 def _state_temperature(state: State) -> float | None:

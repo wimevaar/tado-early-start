@@ -43,7 +43,10 @@ async def async_update_calendar(
     hass: HomeAssistant, entry: ConfigEntry, entry_data: dict[str, Any]
 ) -> None:
     """Refresh a selected Tado plan when due, then reconcile calendar schedules."""
-    calendar_entity = configured_calendar(entry)
+    # Config-entry option changes reload this entry. Using the setup snapshot
+    # prevents one poll from seeing a half-updated option while a state listener
+    # still uses the calendar selected during setup.
+    calendar_entity = entry_data.get("calendar_entity", configured_calendar(entry))
     entry_data["dry_run"] = bool(
         entry.options.get(CONF_DRY_RUN, entry.data.get(CONF_DRY_RUN, False))
     )
@@ -81,7 +84,7 @@ async def async_refresh_plan_if_due(
         return
     last_attempt = dt_util.parse_datetime(saved.get("last_attempt", ""))
     now = dt_util.utcnow()
-    calendar_entity = configured_calendar(entry)
+    calendar_entity = entry_data.get("calendar_entity", configured_calendar(entry))
     refresh_interval = max(
         MIN_CALENDAR_REFRESH_INTERVAL_MINUTES,
         int(

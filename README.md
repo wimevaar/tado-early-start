@@ -25,6 +25,17 @@ Open HACS, choose **Custom repositories**, add
 `https://github.com/wimevaar/tado-early-start`, and select **Integration**. Then
 install **tado Early Start** and restart Home Assistant.
 
+## Updating
+
+Install new releases over the existing integration files, then restart Home
+Assistant when convenient. Keep the existing integration entry in place: its
+room settings, schedules, and learned model are stored separately in Home
+Assistant's storage and are not reset by a code update. The stored model format
+is unchanged in this release, so existing training samples remain available.
+Historical Recorder data is marked imported after a successful import; a failed
+or interrupted import reports its status and can be retried after the entry is
+set up again.
+
 ## Manual install and configure
 
 Copy `custom_components/tado_early_start` into the Home Assistant
