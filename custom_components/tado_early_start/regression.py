@@ -60,9 +60,10 @@ class WarmupRegression:
         return min(float(max_minutes), max(0.0, estimate))
 
     def describe_model(
-        self, outdoor_c: float | None, max_minutes: int
+        self, outdoor_c: float | None, max_minutes: int, language: str = "en"
     ) -> dict[str, Any]:
         """Describe the currently applicable equation and its in-sample fit."""
+        is_dutch = language.lower().startswith("nl")
         use_weather = self.has_weather_model(outdoor_c)
         model = self._fit_model(use_weather, max_minutes)
         result: dict[str, Any] = {
@@ -73,15 +74,46 @@ class WarmupRegression:
             "weather_model_available": self._supports_weather_model(),
             "maximum_preheat_minutes": max_minutes,
             "outdoor_temperature_c": outdoor_c,
+            "equation_variables": (
+                {
+                    "y": "voorspelde opwarmtijd in minuten",
+                    "ΔT": "doeltemperatuur min kamertemperatuur, in °C",
+                    "T_out": "buitentemperatuur in °C",
+                }
+                if is_dutch
+                else {
+                    "y": "predicted warm-up time in minutes",
+                    "ΔT": "target temperature minus room temperature, in °C",
+                    "T_out": "outdoor temperature in °C",
+                }
+            ),
+            "equation_explanation": (
+                "De regressie heeft minimaal 8 volledige warm-upvoorbeelden nodig. "
+                "Tot die tijd gebruikt de schatter een historische stijgsnelheid, "
+                "een actuele meting of de ingestelde terugvaltijd."
+                if is_dutch
+                else "Regression needs at least 8 completed warm-up examples. "
+                "Until then, the estimator uses a historical heating rate, a recent "
+                "measurement, or the configured fallback."
+            ),
         }
         if model is None:
             if self.sample_count < MIN_SAMPLES:
                 result["equation"] = (
-                    f"Need {MIN_SAMPLES} samples ({self.sample_count}/{MIN_SAMPLES})"
+                    (
+                        f"Nog {MIN_SAMPLES} voorbeelden nodig "
+                        f"({self.sample_count}/{MIN_SAMPLES})"
+                        if is_dutch
+                        else f"Need {MIN_SAMPLES} samples ({self.sample_count}/{MIN_SAMPLES})"
+                    )
                 )
             else:
                 result["status"] = "fit_unavailable"
-                result["equation"] = "Model fit unavailable; using fallback estimator"
+                result["equation"] = (
+                    "Model niet beschikbaar; terugvalschatting actief"
+                    if is_dutch
+                    else "Model fit unavailable; using fallback estimator"
+                )
             return result
 
         coefficients = model["coefficients"]
@@ -104,6 +136,50 @@ class WarmupRegression:
         result.update(
             {
                 "equation": f"y = clamp(0, {max_minutes}, " + " + ".join(terms) + ")",
+                "equation_explanation": (
+                    (
+                        f"y is de voorspelde opwarmtijd in minuten. Begin met "
+                        f"{coefficients[0]:.1f} minuten en tel {coefficients[1]:.1f} "
+                        "minuten op voor elke °C tussen doel- en kamertemperatuur. "
+                    )
+                    if is_dutch
+                    else (
+                        f"y is the predicted warm-up time in minutes. Start with "
+                        f"{coefficients[0]:.1f} minutes and add {coefficients[1]:.1f} "
+                        "minutes for each °C between target and room temperature. "
+                    )
+                )
+                + (
+                    (
+                        f"Tel de koude-term op: {coefficients[2]:.1f} × ΔT × "
+                        "max(0, 18 − T_out)/10. "
+                    )
+                    if is_dutch and use_weather
+                    else (
+                        f"Add the cold-weather term: {coefficients[2]:.1f} × ΔT × "
+                        "max(0, 18 − T_out)/10. "
+                    )
+                    if use_weather
+                    else ""
+                )
+                + (
+                    (
+                        f"Tel {correction:.1f} minuten op voor de typische "
+                        "onderschatting van het model. "
+                    )
+                    if is_dutch and correction > 0
+                    else (
+                        f"Add {correction:.1f} minutes for the model's typical "
+                        "underestimate. "
+                    )
+                    if correction > 0
+                    else ""
+                )
+                + (
+                    f"Begrens de uitkomst daarna op 0–{max_minutes} minuten."
+                    if is_dutch
+                    else f"Finally, limit the result to 0–{max_minutes} minutes."
+                ),
                 "intercept_minutes": coefficients[0],
                 "gap_coefficient_minutes_per_c": coefficients[1],
                 "weather_interaction_coefficient": coefficients[2] if use_weather else None,
@@ -122,6 +198,48 @@ class WarmupRegression:
                 "training_mae_minutes": model["mae"],
                 "training_rmse_minutes": model["rmse"],
                 "fit_scope": "in_sample",
+                "fit_scope_explanation": (
+                    "De MAE en RMSE zijn berekend op dezelfde voorbeelden waarmee "
+                    "het model is getraind; dit is geen onafhankelijke nauwkeurigheidstest."
+                    if is_dutch
+                    else "MAE and RMSE are measured on the same examples used to fit "
+                    "the model; they are not an independent accuracy test."
+                ),
+                "intercept_explanation": (
+                    f"Beginwaarde: {coefficients[0]:.1f} minuten, vóór de temperatuurkloof wordt toegepast."
+                    if is_dutch
+                    else f"Starting value: {coefficients[0]:.1f} minutes before applying the temperature gap."
+                ),
+                "gap_coefficient_explanation": (
+                    f"Elke 1 °C grotere kloof telt {coefficients[1]:.1f} minuten op vóór de limiet."
+                    if is_dutch
+                    else f"Each additional 1 °C of gap adds {coefficients[1]:.1f} minutes before the cap."
+                ),
+                "residual_correction_explanation": (
+                    f"Er wordt {correction:.1f} minuut toegevoegd om de typische onderschatting van het model te corrigeren."
+                    if is_dutch
+                    else f"Adds {correction:.1f} minutes to correct the model's typical underestimation."
+                ),
+                "weather_interaction_explanation": (
+                    (
+                        f"Bij buitentemperaturen onder 18 °C voegt de koude-term "
+                        f"{coefficients[2]:.1f} minuten toe per 1 °C kloof en per "
+                        "10 °C dat het buiten kouder is dan 18 °C."
+                    )
+                    if is_dutch and use_weather
+                    else (
+                        f"Below 18 °C outdoors, the cold-weather term adds "
+                        f"{coefficients[2]:.1f} minutes per 1 °C gap and per "
+                        "10 °C that it is colder than 18 °C."
+                    )
+                    if use_weather
+                    else None
+                ),
+                "clamp_explanation": (
+                    f"De uiteindelijke waarde wordt begrensd tussen 0 en {max_minutes} minuten."
+                    if is_dutch
+                    else f"The final value is limited to between 0 and {max_minutes} minutes."
+                ),
             }
         )
         return result
