@@ -224,6 +224,12 @@ class EarlyStartCoordinator(DataUpdateCoordinator[dict[str, float | int | str | 
             "training_samples": self.model.sample_count,
             "historical_rate_samples": self.historical_rate_sample_count,
             "calendar_entity": self.calendar_entity,
+            "calendar_next_target_temperature": previous_data.get(
+                "calendar_next_target_temperature"
+            ),
+            "calendar_next_target_start": previous_data.get(
+                "calendar_next_target_start"
+            ),
             "calendar_last_sync": previous_data.get("calendar_last_sync"),
             "calendar_sync_state": previous_data.get(
                 "calendar_sync_state",
@@ -355,8 +361,13 @@ class EarlyStartCoordinator(DataUpdateCoordinator[dict[str, float | int | str | 
         *,
         current_temp: float | None = None,
         outdoor_temp: float | None = None,
+        apply_max_lead: bool = True,
     ) -> tuple[int, str]:
-        """Estimate minutes to target and identify which estimator supplied it."""
+        """Estimate minutes to target and identify which estimator supplied it.
+
+        Scheduled actions use the configured maximum lead time. The diagnostic
+        heating-time sensor can request the uncapped physical estimate instead.
+        """
         if current_temp is None:
             state = self.hass.states.get(self.temperature_sensor)
             try:
@@ -381,7 +392,9 @@ class EarlyStartCoordinator(DataUpdateCoordinator[dict[str, float | int | str | 
         model_minutes = self.model.predict(gap, outdoor_temp, self.max_lead_minutes)
         if model_minutes is not None:
             source = "weather_regression" if self.model.has_weather_model(outdoor_temp) else "regression"
-            return min(self.max_lead_minutes, max(0, round(model_minutes))), source
+            if apply_max_lead:
+                model_minutes = min(self.max_lead_minutes, model_minutes)
+            return max(0, round(model_minutes)), source
         rate = self._learned_rate()
         if rate is not None:
             minutes = gap / rate
@@ -392,7 +405,9 @@ class EarlyStartCoordinator(DataUpdateCoordinator[dict[str, float | int | str | 
         else:
             minutes = gap * self.fallback_minutes_per_degree
             source = "fallback"
-        return min(self.max_lead_minutes, max(0, round(minutes))), source
+        if apply_max_lead:
+            minutes = min(self.max_lead_minutes, minutes)
+        return max(0, round(minutes)), source
 
     def minutes_to_target(self, target: float, *, current_temp: float | None = None) -> int:
         """Compatibility helper returning just the estimated number of minutes."""
