@@ -1,13 +1,13 @@
 {
+  "domain": "tado_early_start",
+  "name": "tado Early Start",
   "after_dependencies": ["recorder"],
   "codeowners": ["@wimevaar"],
   "config_flow": true,
   "documentation": "https://github.com/wimevaar/tado-early-start#readme",
-  "domain": "tado_early_start",
   "integration_type": "helper",
-  "issue_tracker": "https://github.com/wimevaar/tado-early-start/issues",
   "iot_class": "local_polling",
-  "name": "tado Early Start",
+  "issue_tracker": "https://github.com/wimevaar/tado-early-start/issues",
   "requirements": [],
   "version": "0.2.0"
 }
