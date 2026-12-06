@@ -37,7 +37,8 @@ Release 0.2.8 shows the integration under Integrations, keeps a durable last
 calendar-sync timestamp, and explains the warm-up equation in plain language.
 Release 0.2.9 estimates time to the next valid calendar target without applying
 the schedule-start limit, and keeps the model equation visible after the target
-has been reached.
+has been reached. Version 0.2.10 adds room buttons to recalculate the proposed
+start time, synchronize the calendar, and cancel pending planned starts.
 You can also use the room's **Retrain from history** button to repeat the import
 for the configured lookback period. It replaces imported rate measurements
 without deleting live or completed warm-up samples.
