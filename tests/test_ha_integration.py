@@ -64,6 +64,9 @@ class TestRoomIntegration(unittest.IsolatedAsyncioTestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.hass = HomeAssistant(directory.name)
+        self.hass.config_entries = SimpleNamespace(
+            async_entries=lambda domain: [SimpleNamespace(entry_id="home", disabled_by=None)],
+        )
         self.registry = Registry()
         patcher = patch("custom_components.tado_early_start.hijack_adapter.er.async_get", return_value=self.registry)
         patcher.start()
@@ -219,9 +222,8 @@ class TestRoomIntegration(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(budget.store.records[-1]["home"]), 1)
 
     async def test_integration_setup_and_unload_use_new_runtime_store(self):
-        self.hass.config_entries = SimpleNamespace(
-            async_forward_entry_setups=AsyncMock(), async_unload_platforms=AsyncMock(return_value=True),
-        )
+        self.hass.config_entries.async_forward_entry_setups = AsyncMock()
+        self.hass.config_entries.async_unload_platforms = AsyncMock(return_value=True)
         self.assertEqual(TadoEarlyStartConfigFlow.VERSION, 1)
         listeners = []
         entry = SimpleNamespace(
@@ -252,6 +254,19 @@ class TestRoomIntegration(unittest.IsolatedAsyncioTestCase):
         await self.room.evaluate()
         self.assertEqual(self.room.state["journal"]["status"], "late_timer_observed")
         self.assertEqual(len(self.calls), 1)
+
+    async def test_other_hijack_home_and_registry_alias_block_dispatch(self):
+        await self._schedule()
+        home = SimpleNamespace(entry_id="home", disabled_by=None)
+        other = SimpleNamespace(entry_id="other", disabled_by=None)
+        self.hass.config_entries.async_entries = lambda domain: [home, other]
+        await self.room.evaluate()
+        self.assertIsNone(self.room.dispatch_task)
+        self.hass.config_entries.async_entries = lambda domain: [home]
+        self.registry.add("climate.kitchen_2", "home_climate_heating_2")
+        await self.room.evaluate()
+        self.assertIsNone(self.room.dispatch_task)
+        self.assertFalse(self.calls)
 
     async def test_clock_rollback_and_stale_zone_reports_block_dispatch(self):
         await self._schedule()

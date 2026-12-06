@@ -24,8 +24,10 @@ Existing entries start in observation mode after upgrade. In **Options**, choose
 independent Home permission (**on** permits heating), a vacation/block signal
 (**on** blocks heating), and explicitly enable automatic timed heating. Use a
 Tado Hijack heating entity in full cloud mode with local proxying disabled. Keep
-Hijack polling and diagnostics available. Calendar-based actions require a
-matching, fresh native Hijack week plan. Manual schedules may run without one.
+Hijack polling and diagnostics available. Automatic heating requires exactly
+one enabled Hijack home and an unambiguous climate entity name. Hijack's
+existing action can otherwise fall back to a similarly named room.
+Calendar-based actions require a matching, fresh native Hijack week plan. Manual schedules may run without one.
 
 Early Start requests a Tado timer for at most 15 minutes before the deadline.
 The estimate can suggest a longer warm-up. Pause and Cancel stop future

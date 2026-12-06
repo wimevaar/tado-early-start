@@ -117,6 +117,28 @@ class HijackRoom:
         room = self.registry_entry
         return bool(room and self._quota(self._home_signals(room), now, boot, 2))
 
+    def _routing_unambiguous(self, entry):
+        # set_mode resolves in coordinator order and its fallback may strip a name
+        # suffix. A matching name can otherwise pick a zone from a different home.
+        entries = self.hass.config_entries.async_entries(DOMAIN)
+        possible_routes = [
+            row.entry_id for row in entries
+            if row.disabled_by is None or getattr(row, "runtime_data", None) is not None
+        ]
+        if possible_routes != [entry.config_entry_id]:
+            return False
+
+        def base(entity_id):
+            name, _, suffix = entity_id.rpartition("_")
+            return name if name and suffix and suffix[-1].isdigit() else entity_id
+
+        registry = er.async_get(self.hass)
+        aliases = [
+            row.entity_id for row in er.async_entries_for_config_entry(registry, entry.config_entry_id)
+            if row.domain == "climate" and base(row.entity_id) == base(self.entity_id)
+        ]
+        return aliases == [self.entity_id]
+
     def evidence(self, now, boot):
         room = self.registry_entry
         if not room:
@@ -132,7 +154,7 @@ class HijackRoom:
         proxy = self._get(rows, "sensor", "proxy_url")
         route = bool(cloud and cloud.state == "on" and local_proxy and local_proxy.state == "off"
                      and polling and polling.state == "on" and proxy is not None
-                     and proxy.state == "unknown")
+                     and proxy.state == "unknown" and self._routing_unambiguous(room))
         zone_state = reported(self.hass.states.get(self.entity_id), now, 10, boot)
         zones = hijack_room_entities(self.hass, self.entity_id, "sensor", "mode")
         zone = reported(self.hass.states.get(zones[0].entity_id) if zones else None, now, 10, boot)
