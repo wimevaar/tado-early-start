@@ -257,16 +257,26 @@ class Room:
                 timer = evidence.observed_timer
                 command_time = stamp(journal.get("command_at"))
                 target, current = self._target_for(evidence.zone_state, journal["target_c"])
+                expires_by = None
+                if command_time and type(journal.get("requested_minutes")) is int:
+                    expires_by = command_time + timedelta(minutes=journal["requested_minutes"], seconds=60)
+                ready = stamp(journal.get("ready_at"))
                 if (
                     journal["status"] in ("submitted", "uncertain")
                     and command_time and timer and evidence.zone_mode
                     and evidence.zone_mode.last_updated >= command_time
                     and evidence.zone_mode.state != "schedule"
-                    and target is not None and abs(current - target) <= 0.05
-                    and now < timer <= command_time + timedelta(minutes=16)
+                    and target is not None and abs(current - target) <= 0.05 and now < timer
                 ):
-                    journal["status"] = "timer_observed"
-                    journal["observed_expiry"] = timer.isoformat()
+                    if expires_by and ready and timer <= min(expires_by, ready + timedelta(seconds=30)):
+                        journal["status"] = "timer_observed"
+                        journal["observed_expiry"] = timer.isoformat()
+                    else:
+                        journal["status"] = "late_timer_observed"
+                        journal["late_expiry"] = timer.isoformat()
+                    changed = True
+                elif journal["status"] == "submitted" and expires_by and now >= expires_by:
+                    journal["status"] = "uncertain"
                     changed = True
                 expiry = stamp(journal.get("observed_expiry"))
                 if (
@@ -353,7 +363,7 @@ class Room:
             "control_reason": reason, "control_paused": self.state.get("paused", False),
             "operator_gate_state": self.permission(),
             "temperature_observed_at": sensor.last_reported.isoformat() if sensor else None,
-            "timer_observed_expiry": journal.get("observed_expiry") if journal else None,
+            "timer_observed_expiry": (journal.get("observed_expiry") or journal.get("late_expiry")) if journal else None,
             "timer_requested_at": journal.get("command_at") if journal else None,
             "timer_requested_minutes": journal.get("requested_minutes") if journal else None,
         }
@@ -399,7 +409,7 @@ class Room:
                 record["status"] = "skipped"
                 await self.save()
                 return
-            _, duration, target = preflight
+            command_time, duration, target = preflight
         try:
             async with asyncio.timeout(15):
                 await self.adapter.timed_heat(target, duration)
@@ -409,6 +419,8 @@ class Room:
             outcome = "submitted"
         async with self.lock:
             journal["status"] = outcome
+            journal["command_at"] = command_time.isoformat()
+            journal["requested_minutes"] = duration
             await self.save()
             self._publish(outcome, journal, None)
 

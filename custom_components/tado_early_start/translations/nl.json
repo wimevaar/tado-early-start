@@ -42,7 +42,8 @@
           "prepared": "Timer voorbereid",
           "submitted": "Timer aangevraagd bij Hijack",
           "uncertain": "Timerlevering onzeker",
-          "timer_observed": "Timer zichtbaar in tado-status"
+          "timer_observed": "Timer zichtbaar in tado-status",
+          "late_timer_observed": "Late timer zichtbaar; controleer tado"
         }
       }
     },

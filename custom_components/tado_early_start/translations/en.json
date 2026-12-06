@@ -42,7 +42,8 @@
           "prepared": "Timer request prepared",
           "submitted": "Timer requested from Hijack",
           "uncertain": "Timer delivery uncertain",
-          "timer_observed": "Timer observed in tado state"
+          "timer_observed": "Timer observed in tado state",
+          "late_timer_observed": "Late timer observed; check tado"
         }
       }
     },

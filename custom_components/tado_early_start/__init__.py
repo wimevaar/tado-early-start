@@ -116,7 +116,7 @@ async def async_setup_entry(hass, entry):
                 if not isinstance(journal, dict) or not isinstance(journal.get("request_id"), str):
                     raise ValueError("Invalid dispatch journal")
                 if not number(journal.get("target_c"), 5, 30) or journal.get("status") not in (
-                    "prepared", "submitted", "uncertain", "timer_observed"
+                    "prepared", "submitted", "uncertain", "timer_observed", "late_timer_observed"
                 ):
                     raise ValueError("Invalid dispatch journal")
                 if journal.get("status") == "prepared":

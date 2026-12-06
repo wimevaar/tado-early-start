@@ -234,3 +234,17 @@ class TestRoomIntegration(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await async_unload_entry(self.hass, entry))
         for unsubscribe in listeners:
             unsubscribe()
+
+    async def test_observed_late_timer_stays_blocked_for_operator(self):
+        await self._schedule()
+        await self.room.evaluate()
+        await self.room.dispatch_task
+        climate = self.hass.states.get("climate.kitchen")
+        self.hass.states.async_set(climate.entity_id, "heat", dict(climate.attributes) | {"temperature": 21})
+        expiry = dt_util.utcnow() + timedelta(minutes=16)
+        self.hass.states.async_set("sensor.zone_mode", "manual", {
+            "override_termination": "TIMER", "override_expires_at": expiry.isoformat(),
+        })
+        await self.room.evaluate()
+        self.assertEqual(self.room.state["journal"]["status"], "late_timer_observed")
+        self.assertEqual(len(self.calls), 1)

@@ -46,6 +46,7 @@ class ControlStatusSensor(CoordinatorEntity[EarlyStartCoordinator], SensorEntity
         "storage_unavailable", "legacy_override_unverified", "unsupported_hijack_route",
         "quota_unavailable", "zone_not_on_schedule", "temperature_unavailable", "waiting",
         "manual_conflict", "preparing_timer", "prepared", "submitted", "uncertain", "timer_observed",
+        "late_timer_observed",
     ]
 
     def __init__(self, coordinator, entry):
