@@ -5,6 +5,11 @@
       "history_retrain": {
         "name": "Opnieuw trainen uit historie"
       }
+    },
+    "sensor": {
+      "calendar_last_sync": {
+        "name": "Laatste agendasynchronisatie"
+      }
     }
   },
   "config": {
