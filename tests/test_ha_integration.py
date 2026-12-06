@@ -17,6 +17,8 @@ if HA_AVAILABLE:
     from custom_components.tado_early_start import async_setup, async_setup_entry, async_unload_entry
     from custom_components.tado_early_start.calendar_budget import RefreshBudget
     from custom_components.tado_early_start.config_flow import TadoEarlyStartConfigFlow
+    from custom_components.tado_early_start.history_training import run_import
+    from homeassistant.exceptions import HomeAssistantError
     from custom_components.tado_early_start.room_control import Room, load_records
 
 
@@ -298,3 +300,56 @@ class TestRoomIntegration(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(list(records), [f"calendar:calendar.week_plan:{self.target.isoformat()}"])
         self.assertEqual(next(iter(records.values()))["status"], "cancelled")
+
+    async def test_hijack_error_does_not_retry_later(self):
+        async def unavailable(call):
+            self.calls.append(dict(call.data))
+            raise HomeAssistantError("Hijack temporarily offline")
+        self.hass.services.async_register("tado_hijack", "set_mode", unavailable)
+        await self._schedule()
+        await self.room.evaluate()
+        await self.room.dispatch_task
+        self.assertEqual(self.room.state["journal"]["status"], "uncertain")
+        await self.room.schedule(self.target + timedelta(minutes=1), 22)
+        await self.room.evaluate()
+        self.assertEqual(len(self.calls), 1)
+
+    async def test_recorder_publish_is_atomic_and_failed_import_keeps_previous_model(self):
+        self.hass.config.components.add("recorder")
+        self.coordinator.outdoor_temperature_sensor = None
+        self.coordinator.auxiliary_heating_entity = None
+        self.coordinator.set_history_progress = lambda *args, **kwargs: None
+        published = []
+        self.coordinator.set_training_dataset = published.append
+        self.entry.options = {}
+        beginning = dt_util.utcnow() - timedelta(minutes=30)
+        indoor = self.coordinator.temperature_sensor
+        climate = self.coordinator.climate_entity
+        events = {indoor: [], climate: []}
+        for minutes in range(0, 25, 5):
+            at = beginning + timedelta(minutes=minutes)
+            events[climate].append(SimpleNamespace(
+                entity_id=climate, last_updated=at, state="auto",
+                attributes={"hvac_action": "heating", "temperature": 20, "temperature_unit": "°C"},
+            ))
+            events[indoor].append(SimpleNamespace(
+                entity_id=indoor, last_updated=at, state=str(18 + minutes / 10),
+                attributes={"unit_of_measurement": "°C"},
+            ))
+        store = MemoryStore()
+        data = {
+            "room": self.room, "fingerprint": "test", "model_store": store,
+            "model_data": {}, "model_store_lock": asyncio.Lock(),
+        }
+        execute = AsyncMock(return_value=events)
+        with patch("custom_components.tado_early_start.history_training.get_instance",
+                   return_value=SimpleNamespace(async_add_executor_job=execute)):
+            await run_import(self.hass, data, 1)
+            self.assertEqual(len(published), 1)
+            self.assertEqual(published[0]["samples"][0]["minutes"], 20)
+            self.assertEqual(published[0]["samples"][0]["source"], "recorder")
+            execute.side_effect = RuntimeError("Recorder stopped")
+            with self.assertLogs("custom_components.tado_early_start.history_training", level="ERROR"):
+                await run_import(self.hass, data, 1)
+        self.assertEqual(len(store.records), 1)
+        self.assertEqual(len(published), 1)
