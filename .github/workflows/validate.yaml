@@ -20,6 +20,23 @@ jobs:
       - name: Run unit tests
         run: python -m unittest discover -s tests -v
 
+  home-assistant-tests:
+    name: Home Assistant ${{ matrix.ha }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        ha: ["2026.8.0", "2026.12.0"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: Install Home Assistant
+        run: python -m pip install "homeassistant==${{ matrix.ha }}"
+      - name: Run HA and unit tests
+        run: python -m unittest discover -s tests -v
+
   hacs:
     name: HACS validation
     if: github.event.repository.visibility == 'public'

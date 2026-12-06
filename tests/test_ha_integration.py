@@ -1,0 +1,177 @@
+"""Exercise the room controller with Home Assistant's state machine and services."""
+
+import asyncio
+from datetime import timedelta
+import importlib.util
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+HA_AVAILABLE = importlib.util.find_spec("homeassistant") is not None
+if HA_AVAILABLE:
+    from homeassistant.core import HomeAssistant
+    from homeassistant.const import UnitOfTemperature
+    from homeassistant.util import dt as dt_util
+    from custom_components.tado_early_start import async_setup
+    from custom_components.tado_early_start.room_control import Room, load_records
+
+
+class Registry:
+    """Minimal registry records matching Hijack 5.14's shipped entity formats."""
+
+    def __init__(self):
+        self.by_id = {}
+
+    def add(self, entity_id, uid):
+        record = SimpleNamespace(
+            id=f"ha_{uid}", config_entry_id="home", unique_id=uid, disabled_by=None,
+            platform="tado_hijack", entity_id=entity_id, domain=entity_id.split(".")[0],
+        )
+        self.by_id[entity_id] = record
+        return record
+
+    def async_get(self, entity_id):
+        return self.by_id.get(entity_id)
+
+    def async_get_entity_id(self, domain, platform, unique_id):
+        return next((row.entity_id for row in self.by_id.values()
+                     if (row.domain, row.platform, row.unique_id) == (domain, platform, unique_id)), None)
+
+
+class MemoryStore:
+    def __init__(self):
+        self.records = []
+        self.pending = None
+        self.resume = None
+
+    async def async_save(self, payload):
+        if self.pending is not None:
+            self.pending.set()
+            await self.resume.wait()
+        self.records.append(payload)
+
+
+@unittest.skipUnless(HA_AVAILABLE, "Home Assistant is available in the HA CI job")
+class TestHibernateFreeRoom(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.hass = HomeAssistant(directory.name)
+        self.registry = Registry()
+        patcher = patch("custom_components.tado_early_start.hijack_adapter.er.async_get", return_value=self.registry)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        patcher = patch("custom_components.tado_early_start.hijack_adapter.er.async_entries_for_config_entry",
+                        side_effect=lambda *args: list(self.registry.by_id.values()))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        climate = self.registry.add("climate.kitchen", "home_climate_heating_1")
+        self.coordinator = SimpleNamespace(
+            climate_entity=climate.entity_id, temperature_sensor="sensor.indoor",
+            data={"current_temperature": 18}, estimate_minutes=lambda *args, **kw: (30, "fallback")
+        )
+        self.coordinator.async_set_updated_data = lambda data: setattr(self.coordinator, "data", data)
+        self.entry = SimpleNamespace(options={
+            "active_control": True, "confirmed_climate_id": climate.id,
+            "operator_gate_entity": "input_boolean.vacation",
+            "home_permission_entity": "input_boolean.home_permission",
+        }, data={})
+        self.store = MemoryStore()
+        self.room = Room(self.hass, self.entry, self.coordinator, self.store, {}, {})
+        self.addAsyncCleanup(self.room.close)
+        await async_setup(self.hass, {})
+        self.hass.data["tado_early_start"]["entries"]["kitchen"] = {
+            "room": self.room, "coordinator": self.coordinator,
+        }
+        self.calls = []
+
+        async def handler(call):
+            self.calls.append(dict(call.data))
+
+        self.hass.services.async_register("tado_hijack", "set_mode", handler)
+        for domain, key, value in (
+            ("binary_sensor", "presence_state", "on"), ("select", "presence_mode", "AUTO"),
+            ("binary_sensor", "full_cloud_mode", "on"), ("binary_sensor", "proxy_local_entities", "off"),
+            ("switch", "polling_active", "on"), ("sensor", "proxy_url", "unknown"),
+            ("sensor", "api_status", "connected"), ("sensor", "api_remaining", "100"),
+            ("sensor", "api_limit", "1000"), ("sensor", "quota_safety_reserve", "2"),
+        ):
+            entity_id = f"{domain}.{key}"
+            self.registry.add(entity_id, f"home_{key}")
+            self.hass.states.async_set(entity_id, value)
+        self.registry.add("sensor.zone_mode", "home_mode_1")
+        self.hass.states.async_set("sensor.zone_mode", "schedule")
+        self.hass.states.async_set("sensor.indoor", "18", {"unit_of_measurement": "°C"})
+        unit = self.hass.config.units.temperature_unit
+        from homeassistant.util.unit_conversion import TemperatureConverter
+
+        native = lambda value: TemperatureConverter.convert(value, UnitOfTemperature.CELSIUS, unit)
+        self.hass.states.async_set("climate.kitchen", "auto", {
+            "min_temp": native(5), "max_temp": native(25),
+            "target_temp_step": native(20.5)-native(20), "temperature": native(18),
+        })
+        self.hass.states.async_set("input_boolean.vacation", "off")
+        self.hass.states.async_set("input_boolean.home_permission", "on")
+        self.target = dt_util.utcnow() + timedelta(minutes=5)
+
+    async def _schedule(self):
+        await self.hass.services.async_call(
+            "tado_early_start", "schedule",
+            {"ready_at": self.target.isoformat(), "target_temperature": 21, "climate_entity": "climate.kitchen"},
+            blocking=True,
+        )
+
+    async def test_real_service_path_uses_one_timer_and_no_retry(self):
+        await self._schedule()
+        await asyncio.gather(self.room.evaluate(), self.room.evaluate())
+        await self.room.dispatch_task
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(self.calls[0], {
+            "entity_id": "climate.kitchen", "temperature": 21.0, "hvac_mode": "heat",
+            "duration": 4, "overlay": "manual", "refresh_after": False,
+        })
+        self.assertEqual(self.store.records[-2]["journal"]["status"], "prepared")
+        self.assertEqual(self.room.state["journal"]["status"], "submitted")
+        await self.room.evaluate()
+        self.assertEqual(len(self.calls), 1)
+
+    async def test_away_vacation_and_manual_override_veto(self):
+        await self._schedule()
+        for entity, state, reset in (
+            ("input_boolean.home_permission", "off", "on"),
+            ("input_boolean.vacation", "on", "off"),
+            ("select.presence_mode", "AWAY", "AUTO"),
+            ("sensor.zone_mode", "manual", "schedule"),
+            ("sensor.api_status", "throttled", "connected"),
+        ):
+            self.hass.states.async_set(entity, state)
+            await self.room.evaluate()
+            self.assertIsNone(self.room.dispatch_task)
+            self.hass.states.async_set(entity, reset)
+        self.assertFalse(self.calls)
+
+    async def test_pause_between_durable_prepare_and_service_dispatch(self):
+        await self._schedule()
+        self.store.pending = asyncio.Event()
+        self.store.resume = asyncio.Event()
+        await self.room.evaluate()
+        await self.store.pending.wait()
+        pause_task = asyncio.create_task(self.room.pause(True))
+        await asyncio.sleep(0)
+        self.store.resume.set()
+        await asyncio.gather(self.room.dispatch_task, pause_task)
+        self.assertFalse(self.calls)
+        self.assertTrue(self.room.state["paused"])
+
+    async def test_legacy_running_does_not_authorize_new_writes(self):
+        _, block = load_records(
+            {"legacy": {"status": "running", "target_temperature": 21,
+                        "ready_at": self.target.isoformat()}},
+            dt_util.utcnow(), "climate.kitchen", legacy_store=True,
+        )
+        self.room.state["legacy_unverified"] = block
+        await self._schedule()
+        await self.room.evaluate()
+        self.assertTrue(block)
+        self.assertFalse(self.calls)
