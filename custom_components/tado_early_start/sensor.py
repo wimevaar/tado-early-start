@@ -100,6 +100,7 @@ class HistoryTrainingSensor(CoordinatorEntity[EarlyStartCoordinator], SensorEnti
             "events_processed": int(data.get("history_events_processed", 0)),
             "events_total": int(data.get("history_events_total", 0)),
             "new_warmup_samples": int(data.get("history_new_samples", 0)),
+            "new_heating_rate_samples": int(data.get("history_new_rate_samples", 0)),
             "message": str(data.get("history_message", "")),
         }
 
@@ -124,9 +125,22 @@ class WarmupModelSensor(CoordinatorEntity[EarlyStartCoordinator], SensorEntity):
 
     def _model_details(self) -> dict[str, Any]:
         data = self.coordinator.data or {}
-        return self.coordinator.model.describe_model(
+        details = self.coordinator.model.describe_model(
             data.get("outdoor_temperature"), self.coordinator.max_lead_minutes
         )
+        if details["status"] != "ready" and self.coordinator.historical_rate is not None:
+            minutes_per_degree = 1.0 / self.coordinator.historical_rate
+            details.update(
+                {
+                    "status": "historical_rate_ready",
+                    "model_type": "historical_heating_rate",
+                    "equation": (
+                        f"y = clamp(0, {self.coordinator.max_lead_minutes}, "
+                        f"{minutes_per_degree:.3f} × ΔT)"
+                    ),
+                }
+            )
+        return details
 
     @property
     def native_value(self) -> str:
@@ -139,9 +153,13 @@ class WarmupModelSensor(CoordinatorEntity[EarlyStartCoordinator], SensorEntity):
         source = data.get("rate_source", "fallback")
         details["active_estimator"] = source
         details["learned_heat_rate_c_per_minute"] = data.get("learned_rate")
+        details["historical_rate_sample_count"] = self.coordinator.historical_rate_sample_count
+        details["historical_heat_rate_c_per_minute"] = self.coordinator.historical_rate
         if source in ("regression", "weather_regression") and details["status"] == "ready":
             details["active_estimator_equation"] = details["equation"]
-        elif source == "observed_heating_rate" and data.get("learned_rate"):
+        elif source in ("observed_heating_rate", "historical_heating_rate") and data.get(
+            "learned_rate"
+        ):
             minutes_per_degree = 1.0 / float(data["learned_rate"])
             details["active_estimator_equation"] = (
                 f"y = clamp(0, {self.coordinator.max_lead_minutes}, "

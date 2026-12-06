@@ -30,11 +30,11 @@ install **tado Early Start** and restart Home Assistant.
 Install new releases over the existing integration files, then restart Home
 Assistant when convenient. Keep the existing integration entry in place: its
 room settings, schedules, and learned model are stored separately in Home
-Assistant's storage and are not reset by a code update. The stored model format
-is unchanged in this release, so existing training samples remain available.
-Historical Recorder data is marked imported after a successful import; a failed
-or interrupted import reports its status and can be retried after the entry is
-set up again.
+Assistant's storage and are not reset by a code update. Release 0.2.5 adds saved
+historical heating-rate measurements and automatically reprocesses Recorder
+data once after upgrading. You can also use the room's **Retrain from history**
+button to repeat the import for the configured lookback period. It replaces
+imported rate measurements without deleting live or completed warm-up samples.
 
 ## Manual install and configure
 
@@ -93,18 +93,18 @@ input-boolean entity as the supplemental heater status. Learning pauses while
 it is active: no new rate samples are collected, but clean rates measured before
 it activated are retained. After it turns off, the integration waits ten
 minutes, takes a fresh temperature baseline, and resumes measuring. Recorder
-import applies the same cooldown and starts a new training segment only when it
-can confirm from Recorder that the selected entity is off. A historical partial
-segment before a boost is not extrapolated into a full-duration regression
-sample; it can contribute when the target was reached before the boost. This
-avoids discarding clean live rate measurements because of a short supplemental
-boost.
+import applies the same cooldown and only keeps temperature rises while the
+selected entity is known to be off. A rise can train the historical rate
+estimate even if the Tado setpoint was not reached. A measurement interval that
+crosses an auxiliary-heater activation or a Tado target change is discarded.
 The ten-minute cool-down is a heuristic; residual heat can still affect the
 later measured rise.
 Choose the entity before the first historical import when possible: selecting
 it later does not remove previously stored training samples or repeat an
-already completed history import. Recorder needs to retain state changes for
-the selected entity to exclude past active periods.
+already completed history import. Use **Retrain from history** after changing
+the selected entity so the configured Recorder window is analyzed again.
+Recorder needs to retain state changes for the selected entity to exclude past
+active periods.
 The maximum preheat time is adjustable per room in integration options; calendar
 and manual schedules use the same setting (60 minutes by default, configurable
 from 15 to 360 minutes).
@@ -137,12 +137,14 @@ Training data is saved across Home Assistant restarts and capped at 200 runs
 per room.
 
 If historical training is enabled, it also reads the selected entities from
-Home Assistant Recorder and tries to identify prior heating cycles and target
-crossings. The selected number of days is a maximum lookback window: only data
-Recorder actually retained in that period can be used. If no usable history is
-available, no historical samples are added; live training can still begin from
-future warm-ups. Only cycles with enough recorded state changes can be
-reconstructed; history removed by Recorder's retention policy is unavailable.
+Home Assistant Recorder. It learns from each valid indoor-temperature rise while
+Tado is requesting heat and the selected auxiliary heater is off; it does not
+need to see the room reach its setpoint. Completed warm-ups still provide
+duration samples for the regression model. The selected number of days is a
+maximum lookback window: only data Recorder actually retained within that
+period can be used. The room device's **Retrain from history** button repeats
+the import for that window. History removed by Recorder's retention policy is
+unavailable.
 
 After eight valid warm-up observations, it fits a small ridge regression in
 plain Python. The base model predicts duration from the indoor-to-target gap.
@@ -152,10 +154,13 @@ gap. No external machine-learning package is required. Predictions are capped
 at the configured maximum lead time.
 
 Until there are enough training observations, it falls back to the recent
-observed heating rate, then to the configurable default (12 minutes per °C by
-default). The estimate sensor exposes which method currently supplies its
-value: `weather_regression`, `regression`, `observed_heating_rate`, or
-`fallback`.
+observed heating rate, then the median of historical Tado-only temperature-rise
+measurements, then the configurable default (12 minutes per °C by default).
+At least three clean historical rises are needed before that historical rate
+is used.
+The estimate sensor exposes which method currently supplies its value:
+`weather_regression`, `regression`, `observed_heating_rate`,
+`historical_heating_rate`, or `fallback`.
 
 ## Schedule a room manually
 

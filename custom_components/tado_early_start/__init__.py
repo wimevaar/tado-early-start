@@ -20,11 +20,10 @@ from .const import (
     ATTR_READY_AT,
     ATTR_TARGET_TEMPERATURE,
     CALENDAR_POLL_INTERVAL_SECONDS,
-    CONF_HISTORY_DAYS,
     CONF_HISTORY_TRAINING_ENABLED,
     CONF_DRY_RUN,
-    DEFAULT_HISTORY_DAYS,
     DOMAIN,
+    HISTORY_TRAINING_VERSION,
     SERVICE_CANCEL,
     SERVICE_SCHEDULE,
     UPDATE_INTERVAL_SECONDS,
@@ -35,7 +34,7 @@ from .calendar_schedule import (
     configured_calendar,
 )
 from .coordinator import EarlyStartCoordinator
-from .history_training import async_import_history
+from .history_training import start_history_import
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -106,7 +105,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     calendar_store = Store(hass, 1, f"{DOMAIN}_{entry.entry_id}_calendar")
     saved = await store.async_load() or {}
     model_data = await model_store.async_load() or {}
-    coordinator = EarlyStartCoordinator(hass, entry, model_data.get("samples", []))
+    coordinator = EarlyStartCoordinator(
+        hass,
+        entry,
+        model_data.get("samples", []),
+        model_data.get("historical_rate_samples", []),
+    )
     await coordinator.async_refresh()
     schedules = {}
     for schedule_id, schedule in saved.items():
@@ -138,6 +142,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         "model_store": model_store,
         "model_data": model_data,
         "model_store_lock": asyncio.Lock(),
+        "history_import_task": None,
         "calendar_store": calendar_store,
         "serialize_schedules": _serialize_schedules,
     }
@@ -152,7 +157,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         CONF_HISTORY_TRAINING_ENABLED,
         entry.data.get(CONF_HISTORY_TRAINING_ENABLED, True),
     )
-    history_already_imported = model_data.get("history_imported", False)
+    history_already_imported = (
+        int(model_data.get("history_training_version", 0))
+        >= HISTORY_TRAINING_VERSION
+    )
     if not history_enabled:
         coordinator.set_history_progress(
             "disabled", 0, message="Historical training is disabled in integration options."
@@ -372,32 +380,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         )
     )
     entry.async_on_unload(entry.add_update_listener(async_reload_entry))
-    await hass.config_entries.async_forward_entry_setups(entry, [Platform.SENSOR])
+    await hass.config_entries.async_forward_entry_setups(
+        entry, [Platform.SENSOR, Platform.BUTTON]
+    )
     if history_enabled and not history_already_imported:
-        history_days = int(
-            entry.options.get(
-                CONF_HISTORY_DAYS,
-                entry.data.get(CONF_HISTORY_DAYS, DEFAULT_HISTORY_DAYS),
-            )
-        )
-        history_task = hass.async_create_task(
-            async_import_history(
-                hass,
-                coordinator,
-                model_store,
-                history_days,
-                entry_data["model_data"],
-                entry_data["model_store_lock"],
-            ),
-            f"{DOMAIN}_{entry.entry_id}_history_import",
-        )
-        entry.async_on_unload(history_task.cancel)
+        start_history_import(hass, entry, entry_data)
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload a room entry."""
-    unloaded = await hass.config_entries.async_unload_platforms(entry, [Platform.SENSOR])
+    unloaded = await hass.config_entries.async_unload_platforms(
+        entry, [Platform.SENSOR, Platform.BUTTON]
+    )
     if unloaded:
         hass.data[DOMAIN]["entries"].pop(entry.entry_id, None)
     return unloaded

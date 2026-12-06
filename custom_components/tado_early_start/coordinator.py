@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import deque
 from datetime import datetime, timedelta
 import logging
+from statistics import median
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import UnitOfTemperature
@@ -77,6 +78,7 @@ class EarlyStartCoordinator(DataUpdateCoordinator[dict[str, float | int | str | 
         hass: HomeAssistant,
         entry: ConfigEntry,
         training_samples: list[dict] | None = None,
+        historical_rates: list[dict] | None = None,
     ) -> None:
         self.climate_entity = entry.data[CONF_CLIMATE_ENTITY]
         self.temperature_sensor = entry.data[CONF_TEMPERATURE_SENSOR]
@@ -100,6 +102,8 @@ class EarlyStartCoordinator(DataUpdateCoordinator[dict[str, float | int | str | 
         self._previous: tuple[datetime, float] | None = None
         self._auxiliary_off_since: datetime | None = None
         self._rates: deque[tuple[datetime, float]] = deque(maxlen=60)
+        self._historical_rates: deque[dict[str, float | None]] = deque(maxlen=200)
+        self.set_historical_rates(historical_rates or [])
         self.model = WarmupRegression(training_samples)
         self._history_progress: dict[str, float | int | str] = {
             "history_training_status": "not_started",
@@ -196,7 +200,7 @@ class EarlyStartCoordinator(DataUpdateCoordinator[dict[str, float | int | str | 
         while self._rates and now - self._rates[0][0] > timedelta(hours=2):
             self._rates.popleft()
 
-        rate = self._learned_rate()
+        rate = self.learned_rate
         lead = None
         source = "fallback"
         if current_temp is not None and target_temp is not None:
@@ -213,6 +217,7 @@ class EarlyStartCoordinator(DataUpdateCoordinator[dict[str, float | int | str | 
             "auxiliary_heating_active": auxiliary_heating_active,
             "auxiliary_learning_blocked": auxiliary_learning_blocked,
             "training_samples": self.model.sample_count,
+            "historical_rate_samples": self.historical_rate_sample_count,
             **self._history_progress,
         }
 
@@ -224,6 +229,7 @@ class EarlyStartCoordinator(DataUpdateCoordinator[dict[str, float | int | str | 
         processed: int = 0,
         total: int = 0,
         new_samples: int = 0,
+        new_rate_samples: int = 0,
         message: str = "",
     ) -> None:
         """Publish historical import progress to diagnostic entities."""
@@ -233,6 +239,7 @@ class EarlyStartCoordinator(DataUpdateCoordinator[dict[str, float | int | str | 
             "history_events_processed": processed,
             "history_events_total": total,
             "history_new_samples": new_samples,
+            "history_new_rate_samples": new_rate_samples,
             "history_message": message,
         }
         if self.data is not None:
@@ -241,6 +248,8 @@ class EarlyStartCoordinator(DataUpdateCoordinator[dict[str, float | int | str | 
                     **self.data,
                     **self._history_progress,
                     "training_samples": self.model.sample_count,
+                    "historical_rate_samples": self.historical_rate_sample_count,
+                    "learned_rate": self.learned_rate,
                 }
             )
 
@@ -271,6 +280,36 @@ class EarlyStartCoordinator(DataUpdateCoordinator[dict[str, float | int | str | 
         core = values[1:-1] if len(values) >= 5 else values
         return sum(core) / len(core)
 
+    def set_historical_rates(self, samples: list[dict]) -> None:
+        """Replace the historical clean heating-rate observations."""
+        self._historical_rates.clear()
+        for sample in samples[-200:]:
+            try:
+                rate = float(sample["rate_c_per_minute"])
+                outdoor = sample.get("outdoor_c")
+                if not (_MIN_VALID_RATE <= rate <= _MAX_VALID_RATE):
+                    continue
+                self._historical_rates.append(
+                    {
+                        "rate_c_per_minute": rate,
+                        "outdoor_c": None if outdoor is None else float(outdoor),
+                    }
+                )
+            except (KeyError, TypeError, ValueError):
+                continue
+
+    @property
+    def historical_rate(self) -> float | None:
+        """Return a robust median from historical Tado-only warming intervals."""
+        if len(self._historical_rates) < 3:
+            return None
+        return median(float(sample["rate_c_per_minute"]) for sample in self._historical_rates)
+
+    @property
+    def historical_rate_sample_count(self) -> int:
+        """Number of valid historical temperature-rise intervals."""
+        return len(self._historical_rates)
+
     @property
     def training_samples(self) -> list[dict[str, float | None]]:
         """Return serializable training observations."""
@@ -279,7 +318,7 @@ class EarlyStartCoordinator(DataUpdateCoordinator[dict[str, float | int | str | 
     @property
     def learned_rate(self) -> float | None:
         """Expose the recent measured heat rate for estimating missed schedules."""
-        return self._learned_rate()
+        return self._learned_rate() or self.historical_rate
 
     def add_training_sample(
         self, gap_c: float, outdoor_c: float | None, minutes: float
@@ -324,6 +363,9 @@ class EarlyStartCoordinator(DataUpdateCoordinator[dict[str, float | int | str | 
         if rate is not None:
             minutes = gap / rate
             source = "observed_heating_rate"
+        elif self.historical_rate is not None:
+            minutes = gap / self.historical_rate
+            source = "historical_heating_rate"
         else:
             minutes = gap * self.fallback_minutes_per_degree
             source = "fallback"

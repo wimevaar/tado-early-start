@@ -19,9 +19,42 @@ from .coordinator import (
     is_auxiliary_heating_active,
     temperature_state_to_c,
 )
-from .const import AUXILIARY_HEATING_COOLDOWN_MINUTES
+from .const import (
+    AUXILIARY_HEATING_COOLDOWN_MINUTES,
+    CONF_HISTORY_DAYS,
+    DEFAULT_HISTORY_DAYS,
+    DOMAIN,
+    HISTORY_TRAINING_VERSION,
+)
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def start_history_import(hass: HomeAssistant, entry, entry_data: dict[str, Any]):
+    """Start one background import unless this room is already processing it."""
+    current_task = entry_data.get("history_import_task")
+    if current_task is not None and not current_task.done():
+        return None
+    days = int(
+        entry.options.get(
+            CONF_HISTORY_DAYS,
+            entry.data.get(CONF_HISTORY_DAYS, DEFAULT_HISTORY_DAYS),
+        )
+    )
+    task = hass.async_create_task(
+        async_import_history(
+            hass,
+            entry_data["coordinator"],
+            entry_data["model_store"],
+            days,
+            entry_data["model_data"],
+            entry_data["model_store_lock"],
+        ),
+        f"{DOMAIN}_{entry.entry_id}_history_import",
+    )
+    entry_data["history_import_task"] = task
+    entry.async_on_unload(task.cancel)
+    return task
 
 
 async def async_import_history(
@@ -104,7 +137,11 @@ async def async_import_history(
     auxiliary_off_since: datetime | None = None
     episode: dict[str, float | datetime | None] | None = None
     previous_heating = False
+    previous_rate_observation: tuple[datetime, float, float | None, bool] | None = None
+    interval_had_auxiliary_heat = False
+    interval_had_target_change = False
     new_samples = 0
+    new_rate_samples: list[dict[str, float | None]] = []
     update_every = max(1, total // 100)
     starting_samples = coordinator.training_samples
     processed = 0
@@ -123,6 +160,7 @@ async def async_import_history(
                 auxiliary_state_known = True
                 if auxiliary_heating_active:
                     auxiliary_off_since = None
+                    interval_had_auxiliary_heat = True
                 elif auxiliary_entity:
                     auxiliary_off_since = timestamp
             elif entity_id == climate_entity:
@@ -137,6 +175,8 @@ async def async_import_history(
                 and climate_target is not None
                 and abs(climate_target - prior_target) >= 0.3
             )
+            if target_changed:
+                interval_had_target_change = True
 
             if auxiliary_entity is None:
                 auxiliary_blocks_learning = False
@@ -150,6 +190,59 @@ async def async_import_history(
                     timestamp - auxiliary_off_since
                     < timedelta(minutes=AUXILIARY_HEATING_COOLDOWN_MINUTES)
                 )
+
+            # A useful heating-rate measurement does not need to reach the
+            # setpoint. Keep each clean rising interval before any auxiliary
+            # heater activation, and discard intervals that cross a target edit.
+            if entity_id == indoor_entity:
+                if current_temp is None:
+                    previous_rate_observation = None
+                else:
+                    observation_allowed = (
+                        heating
+                        and not auxiliary_blocks_learning
+                        and climate_target is not None
+                        and current_temp < climate_target - 0.05
+                    )
+                    if (
+                        previous_rate_observation is not None
+                        and not was_baseline
+                        and previous_rate_observation[0] >= start_time
+                    ):
+                        previous_time, previous_temp, previous_target, was_allowed = (
+                            previous_rate_observation
+                        )
+                        elapsed_minutes = (timestamp - previous_time).total_seconds() / 60
+                        delta = current_temp - previous_temp
+                        rate = delta / elapsed_minutes if elapsed_minutes > 0 else 0.0
+                        same_target = (
+                            previous_target is not None
+                            and climate_target is not None
+                            and abs(climate_target - previous_target) < 0.3
+                        )
+                        if (
+                            was_allowed
+                            and observation_allowed
+                            and not interval_had_auxiliary_heat
+                            and not interval_had_target_change
+                            and same_target
+                            and 0.9 <= elapsed_minutes <= 20
+                            and delta >= 0.1
+                            and 0.005 <= rate <= 0.20
+                        ):
+                            new_rate_samples.append(
+                                {"rate_c_per_minute": rate, "outdoor_c": outdoor_temp}
+                            )
+                            if len(new_rate_samples) > 200:
+                                del new_rate_samples[0]
+                    previous_rate_observation = (
+                        timestamp,
+                        current_temp,
+                        climate_target,
+                        observation_allowed,
+                    )
+                    interval_had_auxiliary_heat = False
+                    interval_had_target_change = False
             if not was_baseline:
                 if not heating or target_changed:
                     episode = None
@@ -176,7 +269,8 @@ async def async_import_history(
                     started_at = episode["started_at"]
                     elapsed = (timestamp - started_at).total_seconds() / 60
                     if current_temp >= episode_target - 0.05 and 1 <= elapsed <= 360:
-                        if coordinator.add_training_sample(
+                        if _add_unique_training_sample(
+                            coordinator,
                             float(episode["start_gap_c"]),
                             episode["outdoor_c"],
                             elapsed,
@@ -193,6 +287,7 @@ async def async_import_history(
                     processed=index,
                     total=total,
                     new_samples=new_samples,
+                    new_rate_samples=len(new_rate_samples),
                     message=f"Processed {index} of {total} recorded state changes.",
                 )
                 await asyncio.sleep(0)
@@ -220,7 +315,12 @@ async def async_import_history(
 
     try:
         await _async_save_model(
-            model_store, coordinator, model_data, model_store_lock, imported=True
+            model_store,
+            coordinator,
+            model_data,
+            model_store_lock,
+            imported=True,
+            historical_rates=new_rate_samples,
         )
     except Exception:  # noqa: BLE001 - make persistence failures visible as well
         coordinator.set_history_progress(
@@ -239,7 +339,11 @@ async def async_import_history(
         processed=total,
         total=total,
         new_samples=new_samples,
-        message=f"Historical import complete: {new_samples} warm-up runs learned.",
+        new_rate_samples=len(new_rate_samples),
+        message=(
+            f"Historical import complete: {new_samples} completed warm-up runs and "
+            f"{len(new_rate_samples)} clean heating-rate measurements learned."
+        ),
     )
     _LOGGER.info(
         "Imported %s historical warm-up samples for %s from %s days of Recorder data",
@@ -256,26 +360,58 @@ async def _async_save_model(
     model_store_lock: asyncio.Lock | None,
     *,
     imported: bool = False,
+    historical_rates: list[dict[str, float | None]] | None = None,
 ) -> None:
     """Persist samples while keeping existing model metadata intact."""
     if model_data is None:
         model_data = {}
+
+    async def save() -> None:
+        updated_data = {**model_data, "samples": coordinator.training_samples}
+        if imported:
+            updated_data["history_imported"] = True
+            updated_data["history_training_version"] = HISTORY_TRAINING_VERSION
+        if historical_rates is not None:
+            updated_data["historical_rate_samples"] = historical_rates
+        await model_store.async_save(updated_data)
+        model_data.clear()
+        model_data.update(updated_data)
+
     if model_store_lock is None:
-        model_data["samples"] = coordinator.training_samples
-        if imported:
-            model_data["history_imported"] = True
-        await model_store.async_save(dict(model_data))
-        return
-    async with model_store_lock:
-        model_data["samples"] = coordinator.training_samples
-        if imported:
-            model_data["history_imported"] = True
-        await model_store.async_save(dict(model_data))
+        await save()
+    else:
+        async with model_store_lock:
+            await save()
+    if historical_rates is not None:
+        coordinator.set_historical_rates(historical_rates)
 
 
 def _state_temperature(state: State) -> float | None:
     """Convert a historical sensor state into Celsius."""
     return temperature_state_to_c(state)
+
+
+def _add_unique_training_sample(
+    coordinator: EarlyStartCoordinator,
+    gap_c: float,
+    outdoor_c: float | None,
+    minutes: float,
+) -> bool:
+    """Avoid duplicating the same recorded warm-up on a manual retrain."""
+    for sample in coordinator.training_samples:
+        same_gap = abs(float(sample["gap_c"]) - gap_c) <= 0.03
+        same_duration = abs(float(sample["minutes"]) - minutes) <= 1.0
+        previous_outdoor = sample.get("outdoor_c")
+        same_outdoor = (
+            previous_outdoor is None and outdoor_c is None
+        ) or (
+            previous_outdoor is not None
+            and outdoor_c is not None
+            and abs(float(previous_outdoor) - outdoor_c) <= 0.5
+        )
+        if same_gap and same_duration and same_outdoor:
+            return False
+    return coordinator.add_training_sample(gap_c, outdoor_c, minutes)
 
 
 def _climate_target_c(state: State, hass: HomeAssistant) -> float | None:

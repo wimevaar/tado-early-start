@@ -1,5 +1,12 @@
 {
   "title": "tado Early Start",
+  "entity": {
+    "button": {
+      "history_retrain": {
+        "name": "Opnieuw trainen uit historie"
+      }
+    }
+  },
   "config": {
     "step": {
       "user": {
@@ -26,7 +33,7 @@
           "dry_run": "Bereken en toon voorgestelde opwarmmomenten zonder de fetch-knop in te drukken of de klimaatentiteit te wijzigen.",
           "auxiliary_heating_entity": "Kies een klimaat-, switch- of input_boolean-entiteit voor een andere verwarming in deze ruimte. Leren pauzeert zolang die actief is en hervat nadat die tien minuten uit is.",
           "outdoor_temperature_sensor": "Kies een temperatuursensor of weerentiteit van een willekeurige aanbieder, bijvoorbeeld Buienradar of yr.no. Bij weerentiteiten leest de integratie het standaardattribuut temperature. Laat leeg om zonder buitentemperatuur te trainen.",
-          "history_training_enabled": "Importeer eenmalig voorbeelden van eerdere opwarmingen uit Home Assistant Recorder. Als je dit uitzet, wordt geen historische data geïmporteerd; toekomstige live opwarmingen kunnen het model nog steeds trainen.",
+          "history_training_enabled": "Leer van schone temperatuurstijgingen in de gekozen Recorder-periode, ook als de kamer de setpoint niet haalt. Zolang dit aanstaat kun je met Opnieuw trainen uit historie de periode opnieuw importeren. Zet dit uit om historische import over te slaan; live training blijft beschikbaar.",
           "history_days": "Dit is de maximale terugkijkperiode, niet een verzoek om precies zoveel dagen aan data. Home Assistant gebruikt alleen Recorder-data die binnen deze periode werkelijk bewaard is. Zonder bruikbare historie worden geen historische trainingsvoorbeelden toegevoegd; live training kan later wel beginnen."
         }
       }
@@ -68,7 +75,7 @@
           "dry_run": "Blijf voorstellen berekenen, maar druk de fetch-knop niet in en wijzig de klimaatentiteit niet.",
           "auxiliary_heating_entity": "Leren pauzeert zolang deze andere verwarming actief is en hervat nadat die tien minuten uit is.",
           "outdoor_temperature_sensor": "Kies een temperatuursensor of weerentiteit van een willekeurige aanbieder, bijvoorbeeld Buienradar of yr.no. Bij weerentiteiten leest de integratie het standaardattribuut temperature. Laat leeg om zonder buitentemperatuur te trainen.",
-          "history_training_enabled": "Importeer eenmalig eerdere opwarmingen uit Recorder. Als je dit uitzet, wordt geen historische data geïmporteerd; toekomstige live opwarmingen kunnen het model nog steeds trainen.",
+          "history_training_enabled": "Leer van schone temperatuurstijgingen in de gekozen Recorder-periode, ook als de kamer de setpoint niet haalt. Zolang dit aanstaat kun je met Opnieuw trainen uit historie de periode opnieuw importeren. Zet dit uit om historische import over te slaan; live training blijft beschikbaar.",
           "history_days": "Maximale terugkijkperiode. Alleen Recorder-data die in deze periode werkelijk bewaard is, wordt geïmporteerd. Zonder bruikbare historie zijn er geen historische voorbeelden; live training kan later wel beginnen."
         }
       }
