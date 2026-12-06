@@ -2,6 +2,15 @@
   "title": "tado Early Start",
   "entity": {
     "button": {
+      "calculate_start_time": {
+        "name": "Bereken aan-tijd nu"
+      },
+      "synchronize_calendar": {
+        "name": "Synchroniseer agenda nu"
+      },
+      "cancel_planned_start": {
+        "name": "Geplande start annuleren"
+      },
       "history_retrain": {
         "name": "Opnieuw trainen uit historie"
       }
