@@ -34,7 +34,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
 
 
 class MinutesToTargetSensor(CoordinatorEntity[EarlyStartCoordinator], SensorEntity):
-    """Publish the expected minutes to the configured tado target temperature."""
+    """Publish the uncapped time to the next calendar target temperature."""
 
     _attr_native_unit_of_measurement = UnitOfTime.MINUTES
     _attr_state_class = SensorStateClass.MEASUREMENT
@@ -54,16 +54,69 @@ class MinutesToTargetSensor(CoordinatorEntity[EarlyStartCoordinator], SensorEnti
 
     @property
     def native_value(self) -> int | None:
-        return self.coordinator.data.get("minutes_to_target") if self.coordinator.data else None
+        data = self.coordinator.data or {}
+        current_temp = data.get("current_temperature")
+        target, _target_source, _target_start = self._target(data)
+        if current_temp is None or target is None:
+            return None
+        minutes, _source = self.coordinator.estimate_minutes(
+            target,
+            current_temp=float(current_temp),
+            outdoor_temp=data.get("outdoor_temperature"),
+            apply_max_lead=False,
+        )
+        return minutes
+
+    def _target(
+        self, data: dict[str, Any]
+    ) -> tuple[float | None, str, str | None]:
+        """Use the next valid calendar block, otherwise the live Tado target."""
+        if (
+            data.get("calendar_entity")
+            and data.get("calendar_sync_state") in {"ok", "fetch_error"}
+            and data.get("calendar_next_target_temperature") is not None
+        ):
+            try:
+                return (
+                    float(data["calendar_next_target_temperature"]),
+                    "next_calendar_block",
+                    data.get("calendar_next_target_start"),
+                )
+            except (TypeError, ValueError):
+                pass
+        try:
+            target = data.get("target_temperature")
+            return (
+                float(target) if target is not None else None,
+                "current_tado_target",
+                None,
+            )
+        except (TypeError, ValueError):
+            return None, "unavailable", None
 
     @property
-    def extra_state_attributes(self) -> dict[str, float | str | None]:
+    def extra_state_attributes(self) -> dict[str, Any]:
         data = self.coordinator.data or {}
+        target, target_source, target_start = self._target(data)
+        current_temp = data.get("current_temperature")
+        if current_temp is not None and target is not None:
+            _minutes, estimate_source = self.coordinator.estimate_minutes(
+                target,
+                current_temp=float(current_temp),
+                outdoor_temp=data.get("outdoor_temperature"),
+                apply_max_lead=False,
+            )
+        else:
+            estimate_source = "unavailable"
         return {
-            "current_temperature": data.get("current_temperature"),
-            "target_temperature": data.get("target_temperature"),
+            "current_temperature": current_temp,
+            "target_temperature": target,
+            "target_source": target_source,
+            "next_calendar_target_start": target_start,
+            "estimate_source": estimate_source,
+            "maximum_preheat_minutes": self.coordinator.max_lead_minutes,
+            "maximum_preheat_limit_applied": False,
             "learned_heat_rate_c_per_minute": data.get("learned_rate"),
-            "estimate_source": data.get("rate_source"),
             "outdoor_temperature": data.get("outdoor_temperature"),
             "regression_training_samples": data.get("training_samples", 0),
             "climate_entity": self.coordinator.climate_entity,
@@ -139,8 +192,7 @@ class WarmupModelSensor(CoordinatorEntity[EarlyStartCoordinator], SensorEntity):
                     "status": "historical_rate_ready",
                     "model_type": "historical_heating_rate",
                     "equation": (
-                        f"y = clamp(0, {self.coordinator.max_lead_minutes}, "
-                        f"{minutes_per_degree:.3f} × ΔT)"
+                        f"y = max(0, {minutes_per_degree:.3f} × ΔT)"
                     ),
                     "equation_variables": (
                         {
@@ -158,16 +210,16 @@ class WarmupModelSensor(CoordinatorEntity[EarlyStartCoordinator], SensorEntity):
                         f"{self.coordinator.historical_rate:.4f} °C/min "
                         f"({self.coordinator.historical_rate * 60:.2f} °C/uur). "
                         f"De omgekeerde snelheid is {minutes_per_degree:.1f} minuten per °C. "
-                        f"Vermenigvuldig die met de temperatuurkloof; begrens daarna op "
-                        f"0–{self.coordinator.max_lead_minutes} minuten."
+                        "Vermenigvuldig dit met de temperatuurkloof. De maximale opwarmtijd "
+                        "begrenst alleen hoe vroeg een schema start."
                         if is_dutch
                         else (
                             f"The median of {rate_samples} clean historical measurements is "
                             f"{self.coordinator.historical_rate:.4f} °C/min "
                             f"({self.coordinator.historical_rate * 60:.2f} °C/hour). "
                             f"Its reciprocal is {minutes_per_degree:.1f} minutes per °C. "
-                            "Multiply that by the temperature gap, then cap the result at "
-                            f"0–{self.coordinator.max_lead_minutes} minutes."
+                            "Multiply that by the temperature gap. The maximum preheat "
+                            "setting only limits how early a schedule starts."
                         )
                     ),
                 }
@@ -175,7 +227,7 @@ class WarmupModelSensor(CoordinatorEntity[EarlyStartCoordinator], SensorEntity):
         # Keep the fitted equation available for diagnostics, while making the
         # sensor state show the estimator that currently produced the estimate.
         details["fitted_model_equation"] = details["equation"]
-        details["active_estimator"] = (self.coordinator.data or {}).get(
+        current_estimate_status = (self.coordinator.data or {}).get(
             "rate_source", "fallback"
         )
         details["learned_heat_rate_c_per_minute"] = (self.coordinator.data or {}).get(
@@ -185,6 +237,7 @@ class WarmupModelSensor(CoordinatorEntity[EarlyStartCoordinator], SensorEntity):
             self.coordinator.historical_rate_sample_count
         )
         details["historical_heat_rate_c_per_minute"] = self.coordinator.historical_rate
+        details["current_estimate_status"] = current_estimate_status
         is_dutch = (getattr(self.hass.config, "language", "en") or "en").lower().startswith("nl")
         data = self.coordinator.data or {}
         current_temp = data.get("current_temperature")
@@ -195,16 +248,31 @@ class WarmupModelSensor(CoordinatorEntity[EarlyStartCoordinator], SensorEntity):
             else None
         )
         details["current_temperature_gap_c"] = gap
-        source = details["active_estimator"]
+        if details["status"] == "ready":
+            source = "weather_regression" if details["model_type"] == "weather_interaction" else "regression"
+        elif self.coordinator.historical_rate is not None:
+            source = "historical_heating_rate"
+        elif self.coordinator._learned_rate() is not None:
+            source = "observed_heating_rate"
+        else:
+            source = "fallback"
+        details["active_estimator"] = source
         equation = details["fitted_model_equation"]
         explanation = ""
         if source in ("regression", "weather_regression") and details["status"] == "ready":
-            estimate = data.get("minutes_to_target")
-            explanation = (
-                f"The regression model gives {estimate} minutes for the current conditions."
-                if not is_dutch
-                else f"Het regressiemodel schat voor de huidige omstandigheden {estimate} minuten."
-            )
+            if current_estimate_status == "already_at_temperature":
+                explanation = (
+                    "The fitted equation remains shown above; the current Tado target is already reached."
+                    if not is_dutch
+                    else "De getoonde formule blijft staan; de huidige Tado-doelwaarde is al bereikt."
+                )
+            else:
+                estimate = data.get("minutes_to_target")
+                explanation = (
+                    f"The regression model gives {estimate} minutes for the current conditions."
+                    if not is_dutch
+                    else f"Het regressiemodel schat voor de huidige omstandigheden {estimate} minuten."
+                )
         elif source in ("observed_heating_rate", "historical_heating_rate"):
             rate = (
                 data.get("learned_rate")
@@ -214,19 +282,17 @@ class WarmupModelSensor(CoordinatorEntity[EarlyStartCoordinator], SensorEntity):
             if rate:
                 minutes_per_degree = 1.0 / float(rate)
                 equation = (
-                    f"y = clamp(0, {self.coordinator.max_lead_minutes}, "
-                    f"{minutes_per_degree:.3f} × ΔT)"
+                    f"y = max(0, {minutes_per_degree:.3f} × ΔT)"
                 )
                 if gap is not None:
                     uncapped = minutes_per_degree * gap
-                    estimate = min(self.coordinator.max_lead_minutes, uncapped)
+                    estimate = uncapped
                     explanation = (
                         f"{minutes_per_degree:.1f} minutes per °C × {gap:.2f} °C gap = "
-                        f"{uncapped:.1f} minutes, capped at {estimate:.1f} minutes."
+                        f"{estimate:.1f} minutes."
                         if not is_dutch
                         else f"{minutes_per_degree:.1f} minuten per °C × een kloof van "
-                        f"{gap:.2f} °C = {uncapped:.1f} minuten, begrensd op "
-                        f"{estimate:.1f} minuten."
+                        f"{gap:.2f} °C = {estimate:.1f} minuten."
                     )
                 if source == "historical_heating_rate":
                     details["equation_explanation"] = (
@@ -239,29 +305,17 @@ class WarmupModelSensor(CoordinatorEntity[EarlyStartCoordinator], SensorEntity):
                         f"temperatuurstijgingen ({float(rate):.4f} °C/min) is "
                         f"{minutes_per_degree:.1f} minuten per °C."
                     )
-        elif source == "already_at_temperature":
-            equation = "y = 0 (doel al bereikt)" if is_dutch else "y = 0 (target already reached)"
-            if current_temp is not None and target_temp is not None:
-                explanation = (
-                    f"De kamer is {current_temp:.2f} °C en het doel {target_temp:.2f} °C; "
-                    "voorverwarmen is niet nodig."
-                    if is_dutch
-                    else f"The room is {current_temp:.2f} °C and the target is "
-                    f"{target_temp:.2f} °C, so no preheat is needed."
-                )
         else:
             rate = self.coordinator.fallback_minutes_per_degree
-            equation = (
-                f"y = clamp(0, {self.coordinator.max_lead_minutes}, {rate:.3f} × ΔT)"
-            )
+            equation = f"y = max(0, {rate:.3f} × ΔT)"
             if gap is not None:
-                estimate = min(self.coordinator.max_lead_minutes, rate * gap)
+                estimate = rate * gap
                 explanation = (
                     f"Fallback: {rate:.1f} minutes per °C × {gap:.2f} °C gap; "
-                    f"the result is capped at {estimate:.1f} minutes."
+                    f"the result is {estimate:.1f} minutes."
                     if not is_dutch
                     else f"Terugval: {rate:.1f} minuten per °C × een kloof van "
-                    f"{gap:.2f} °C; begrensd op {estimate:.1f} minuten."
+                    f"{gap:.2f} °C = {estimate:.1f} minuten."
                 )
         details["equation"] = equation
         details["active_estimator_equation"] = equation
