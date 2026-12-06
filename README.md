@@ -31,14 +31,15 @@ Copy `custom_components/tado_early_start` into the Home Assistant
 `config/custom_components/` directory, restart Home Assistant, then add **tado
 Early Start** from **Settings → Devices & services → Add integration**. Add one
 entry per room and select that room's tado climate entity and a room temperature
-sensor. Optionally select an outdoor temperature sensor in the setup form or
-integration options. A regular temperature sensor or a weather entity such as
-`weather.buienradar` can be selected; weather entities provide temperature in
-their `temperature` attribute. Choose whether to import historical training
-data and the maximum lookback period (30 days by default, up to 90). The query
-runs in the background and can take a while; it does not block Home Assistant
-startup. The **Historical training** sensor shows its status and processing
-progress. All model temperatures are converted to °C internally.
+sensor. Optionally select an outdoor temperature source in the setup form or
+integration options: any temperature sensor or weather entity can be used,
+regardless of provider (for example Buienradar or yr.no). For weather entities,
+the integration reads the standard `temperature` attribute. Choose whether to
+import historical training data and the maximum lookback period (30 days by
+default, up to 90). The query runs in the background and can take a while; it
+does not block Home Assistant startup. The **Historical training** sensor shows
+its status and processing progress. All model temperatures are converted to °C
+internally.
 
 For automatic early starts, select the room's Tado weekly-plan calendar. With
 Tado Hijack, also select the matching **Fetch Weekly Plan** button. The

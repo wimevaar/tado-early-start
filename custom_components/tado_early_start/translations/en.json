@@ -25,7 +25,7 @@
           "calendar_refresh_interval_minutes": "How often to refresh the plan when a button is selected. The default is 15 minutes; allowed range is 5–360 minutes.",
           "dry_run": "Calculate and show proposed starts without pressing the fetch button or changing the climate entity.",
           "auxiliary_heating_entity": "Select a climate, switch, or input boolean for another heater in this room. Learning pauses while it is active and resumes after it has been off for ten minutes.",
-          "outdoor_temperature_sensor": "Choose a temperature sensor or a weather entity such as Buienradar. Weather entities are read from their temperature attribute. Leave empty to train without outdoor temperature.",
+          "outdoor_temperature_sensor": "Choose any temperature sensor or weather entity, regardless of provider (for example Buienradar or yr.no). For weather entities, the integration reads the standard temperature attribute. Leave empty to train without outdoor temperature.",
           "history_training_enabled": "Import warm-up examples from Home Assistant Recorder once during setup. Turning this off skips historical import; future live warm-ups can still train the model.",
           "history_days": "This is the maximum lookback window, not a request for that many recorded days. Home Assistant imports only data Recorder actually retained within this period. If no usable history exists, no historical samples are added; live training can still begin later."
         }
@@ -67,7 +67,7 @@
           "calendar_refresh_interval_minutes": "How often to refresh the calendar when a button is selected. The default is 15 minutes; allowed range is 5–360 minutes.",
           "dry_run": "Keep calculating proposals, but do not press the fetch button or change the climate entity.",
           "auxiliary_heating_entity": "Learning pauses while this other heater is active and resumes after it has been off for ten minutes.",
-          "outdoor_temperature_sensor": "Choose a temperature sensor or a weather entity such as Buienradar. Weather entities are read from their temperature attribute. Leave empty to train without outdoor temperature.",
+          "outdoor_temperature_sensor": "Choose any temperature sensor or weather entity, regardless of provider (for example Buienradar or yr.no). For weather entities, the integration reads the standard temperature attribute. Leave empty to train without outdoor temperature.",
           "history_training_enabled": "Import warm-up examples from Recorder once. Turning this off skips historical import; future live warm-ups can still train the model.",
           "history_days": "Maximum lookback window. Only Recorder data actually retained within this period is imported. No usable history means no historical samples; live training can still begin later."
         }
