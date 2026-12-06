@@ -44,23 +44,18 @@ Open HACS, choose **Custom repositories**, add
 `https://github.com/wimevaar/tado-early-start`, and select **Integration**. Then
 install **tado Early Start** and restart Home Assistant.
 
-## Updating
+## Updating from 0.2.10
 
-Install new releases over the existing integration files, then restart Home
-Assistant when convenient. Keep the existing integration entry in place: its
-room settings, schedules, and learned model are stored separately in Home
-Assistant's storage and are not reset by a code update. Release 0.2.5 adds saved
-historical heating-rate measurements and automatically reprocesses Recorder
-data once after upgrading. Release 0.2.6 refines which clean rises are accepted.
-Release 0.2.8 shows the integration under Integrations, keeps a durable last
-calendar-sync timestamp, and explains the warm-up equation in plain language.
-Release 0.2.9 estimates time to the next valid calendar target without applying
-the schedule-start limit, and keeps the model equation visible after the target
-has been reached. Version 0.2.10 adds room buttons to recalculate the proposed
-start time, synchronize the calendar, and cancel pending planned starts.
-You can also use the room's **Retrain from history** button to repeat the import
-for the configured lookback period. It replaces imported rate measurements
-without deleting live or completed warm-up samples.
+Install over the existing integration files and restart Home Assistant. Keep the
+existing entries. Early Start retains future manual schedules, configuration,
+entity IDs, cancellation records, and the original stores. The new model uses a
+separate store and may use a fallback while gathering verifiable observations.
+
+If an earlier version started a warm-up, check the zone in tado and return it to
+its schedule as needed. Pause Early Start before acknowledging its uncertain
+state. Before downgrading, pause automatic heating, check each tado timer and
+any pending Hijack request, and review the old version's stored schedules before
+reactivating it.
 
 ## Manual install and configure
 

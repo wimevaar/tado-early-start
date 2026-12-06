@@ -43,7 +43,8 @@
           "submitted": "Timer requested from Hijack",
           "uncertain": "Timer delivery uncertain",
           "timer_observed": "Timer observed in tado state",
-          "late_timer_observed": "Late timer observed; check tado"
+          "late_timer_observed": "Late timer observed; check tado",
+          "clock_behind": "System clock moved backwards"
         }
       }
     },

@@ -252,3 +252,34 @@ class TestRoomIntegration(unittest.IsolatedAsyncioTestCase):
         await self.room.evaluate()
         self.assertEqual(self.room.state["journal"]["status"], "late_timer_observed")
         self.assertEqual(len(self.calls), 1)
+
+    async def test_clock_rollback_and_stale_zone_reports_block_dispatch(self):
+        await self._schedule()
+        now = dt_util.utcnow()
+        self.room.state["wall_high_water"] = (now + timedelta(minutes=5)).isoformat()
+        await self.room.evaluate()
+        self.assertIsNone(self.room.dispatch_task)
+        self.assertEqual(self.coordinator.data["control_reason"], "clock_behind")
+        self.room.state.pop("wall_high_water")
+        self.hass.states.async_set(
+            "sensor.zone_mode", "schedule", force_update=True,
+            timestamp=(now - timedelta(minutes=12)).timestamp()
+        )
+        await self.room.evaluate()
+        self.assertIsNone(self.room.dispatch_task)
+        self.assertEqual(self.coordinator.data["control_reason"], "zone_not_on_schedule")
+
+    async def test_legacy_calendar_cancellation_keeps_canonical_occurrence(self):
+        from datetime import timezone
+
+        local = self.target.astimezone(timezone(timedelta(hours=1)))
+        records, _ = load_records(
+            {"calendar:legacy": {
+                "status": "cancelled", "target_temperature": 21,
+                "ready_at": local.isoformat(), "schedule_source": "calendar",
+                "calendar_entity": "calendar.week_plan",
+            }},
+            dt_util.utcnow(), "climate.kitchen", legacy_store=True,
+        )
+        self.assertEqual(list(records), [f"calendar:calendar.week_plan:{self.target.isoformat()}"])
+        self.assertEqual(next(iter(records.values()))["status"], "cancelled")

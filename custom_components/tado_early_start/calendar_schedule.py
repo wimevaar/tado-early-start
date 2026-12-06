@@ -109,8 +109,11 @@ async def _update(hass, entry_data, entity_id, force_refresh):
             return
         room.native_plan = native or []
         room.native_calendar_id = native_id
-        room.native_rises = {(block.start, block.temperature) for block in rises(native or [], now)} if events is not None else set()
-        room.calendar_revision = state.last_updated if state and events is not None else None
+        room.native_rises = (
+            {(block.start, block.temperature) for block in rises(native or [], now)}
+            if status == "ok" else set()
+        )
+        room.calendar_revision = state.last_updated if state and status == "ok" else None
         room.native_stamp = native_stamp if native is not None else None
         if events is not None or not entity_id:
             events = events or []

@@ -43,7 +43,7 @@ class ControlStatusSensor(CoordinatorEntity[EarlyStartCoordinator], SensorEntity
     _attr_translation_key = "control_status"
     _attr_options = [
         "observation", "paused", "dry_run", "vacation_blocked", "home_unconfirmed",
-        "storage_unavailable", "legacy_override_unverified", "unsupported_hijack_route",
+        "storage_unavailable", "clock_behind", "legacy_override_unverified", "unsupported_hijack_route",
         "quota_unavailable", "zone_not_on_schedule", "temperature_unavailable", "waiting",
         "manual_conflict", "preparing_timer", "prepared", "submitted", "uncertain", "timer_observed",
         "late_timer_observed",

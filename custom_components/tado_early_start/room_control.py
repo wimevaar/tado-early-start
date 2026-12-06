@@ -103,6 +103,10 @@ class Room:
         return self.entry.options.get(key, self.entry.data.get(key, default))
 
     async def save(self):
+        now = dt_util.utcnow()
+        previous = stamp(self.state.get("wall_high_water"))
+        if previous is None or now > previous:
+            self.state["wall_high_water"] = now.isoformat()
         payload = {
             **deepcopy(self.state),
             "records": {
@@ -186,7 +190,7 @@ class Room:
         return (
             self._active() and not self.closed and not self.storage_failed
             and not self.state.get("paused") and not self.option(CONF_DRY_RUN, False)
-            and not self.state.get("legacy_unverified")
+            and not self.state.get("legacy_unverified") and not self._clock_behind(now)
             and self._signal("home_permission_entity", "on", now)
             and self._signal("operator_gate_entity", "off", now)
             and evidence.supported and evidence.route_ready and evidence.home
@@ -332,6 +336,10 @@ class Room:
                     reason = "preparing_timer"
             self._publish(reason, journal, sensor)
 
+    def _clock_behind(self, now):
+        high_water = stamp(self.state.get("wall_high_water"))
+        return high_water is not None and now + timedelta(seconds=30) < high_water
+
     def _reason(self, evidence, indoor_valid, journal, now):
         if self.storage_failed:
             return "storage_unavailable"
@@ -345,6 +353,8 @@ class Room:
             return journal["status"]
         if self.state.get("legacy_unverified"):
             return "legacy_override_unverified"
+        if self._clock_behind(now):
+            return "clock_behind"
         if not self._signal("operator_gate_entity", "off", now):
             return "vacation_blocked"
         if not evidence.home or not self._signal("home_permission_entity", "on", now):

@@ -43,7 +43,8 @@
           "submitted": "Timer aangevraagd bij Hijack",
           "uncertain": "Timerlevering onzeker",
           "timer_observed": "Timer zichtbaar in tado-status",
-          "late_timer_observed": "Late timer zichtbaar; controleer tado"
+          "late_timer_observed": "Late timer zichtbaar; controleer tado",
+          "clock_behind": "Systeemklok teruggezet"
         }
       }
     },
