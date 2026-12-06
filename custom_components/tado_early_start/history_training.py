@@ -201,8 +201,6 @@ async def async_import_history(
                     observation_allowed = (
                         heating
                         and not auxiliary_blocks_learning
-                        and climate_target is not None
-                        and current_temp < climate_target - 0.05
                     )
                     if (
                         previous_rate_observation is not None

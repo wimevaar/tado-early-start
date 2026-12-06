@@ -32,9 +32,10 @@ Assistant when convenient. Keep the existing integration entry in place: its
 room settings, schedules, and learned model are stored separately in Home
 Assistant's storage and are not reset by a code update. Release 0.2.5 adds saved
 historical heating-rate measurements and automatically reprocesses Recorder
-data once after upgrading. You can also use the room's **Retrain from history**
-button to repeat the import for the configured lookback period. It replaces
-imported rate measurements without deleting live or completed warm-up samples.
+data once after upgrading. Release 0.2.6 refines which clean rises are accepted.
+You can also use the room's **Retrain from history** button to repeat the import
+for the configured lookback period. It replaces imported rate measurements
+without deleting live or completed warm-up samples.
 
 ## Manual install and configure
 
