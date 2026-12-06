@@ -121,15 +121,15 @@ class TestRoomIntegration(unittest.IsolatedAsyncioTestCase):
         self.hass.states.async_set("input_boolean.home_permission", "on")
         self.target = dt_util.utcnow() + timedelta(minutes=5)
 
-    async def _schedule(self):
+    async def _schedule(self, target=21):
         await self.hass.services.async_call(
             "tado_early_start", "schedule",
-            {"ready_at": self.target.isoformat(), "target_temperature": 21, "climate_entity": "climate.kitchen"},
+            {"ready_at": self.target.isoformat(), "target_temperature": target, "climate_entity": "climate.kitchen"},
             blocking=True,
         )
 
     async def test_real_service_path_uses_one_timer_and_no_retry(self):
-        await self._schedule()
+        await self._schedule("21")
         await asyncio.gather(self.room.evaluate(), self.room.evaluate())
         await self.room.dispatch_task
         self.assertEqual(len(self.calls), 1)

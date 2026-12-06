@@ -52,6 +52,11 @@ async def async_setup(hass, config):
         )
         now = dt_util.utcnow()
         target = call.data.get(ATTR_TARGET_TEMPERATURE)
+        if isinstance(target, str):
+            try:
+                target = float(target)
+            except ValueError:
+                raise HomeAssistantError("Specify a numeric target temperature in Celsius") from None
         if not now < ready <= now + timedelta(days=7) or not number(target, 5, 30):
             raise HomeAssistantError("Specify a target of 5–30 °C and a future time within seven days")
         failures = []
