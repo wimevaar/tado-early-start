@@ -256,6 +256,23 @@ async def async_sync_calendar_schedules(
         return
     events = valid_events
 
+    next_event = next(
+        (event for event in events if event.start > now),
+        None,
+    )
+    data = coordinator.data or {}
+    coordinator.async_set_updated_data(
+        {
+            **data,
+            "calendar_next_target_temperature": (
+                next_event.temperature if next_event is not None else None
+            ),
+            "calendar_next_target_start": (
+                next_event.start.isoformat() if next_event is not None else None
+            ),
+        }
+    )
+
     calendar_store: Store = entry_data["calendar_store"]
     saved_calendar = await calendar_store.async_load() or {}
     previous_snapshot = (
@@ -471,5 +488,4 @@ def _publish_fetch_status(entry_data: dict[str, Any]) -> None:
             "calendar_last_fetch_error": entry_data.get("calendar_last_fetch_error"),
         }
     )
-
 
