@@ -28,7 +28,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
             HistoryTrainingSensor(coordinator, entry),
             WarmupModelSensor(coordinator, entry),
             NextStartProposalSensor(coordinator, entry, entry_data["schedules"]),
-            CalendarSyncSensor(coordinator, entry),
+            CalendarLastSyncSensor(coordinator, entry),
         ]
     )
 
@@ -126,10 +126,14 @@ class WarmupModelSensor(CoordinatorEntity[EarlyStartCoordinator], SensorEntity):
     def _model_details(self) -> dict[str, Any]:
         data = self.coordinator.data or {}
         details = self.coordinator.model.describe_model(
-            data.get("outdoor_temperature"), self.coordinator.max_lead_minutes
+            data.get("outdoor_temperature"),
+            self.coordinator.max_lead_minutes,
+            getattr(self.hass.config, "language", "en") or "en",
         )
         if details["status"] != "ready" and self.coordinator.historical_rate is not None:
             minutes_per_degree = 1.0 / self.coordinator.historical_rate
+            is_dutch = (getattr(self.hass.config, "language", "en") or "en").lower().startswith("nl")
+            rate_samples = self.coordinator.historical_rate_sample_count
             details.update(
                 {
                     "status": "historical_rate_ready",
@@ -138,39 +142,154 @@ class WarmupModelSensor(CoordinatorEntity[EarlyStartCoordinator], SensorEntity):
                         f"y = clamp(0, {self.coordinator.max_lead_minutes}, "
                         f"{minutes_per_degree:.3f} × ΔT)"
                     ),
+                    "equation_variables": (
+                        {
+                            "y": "voorspelde opwarmtijd in minuten",
+                            "ΔT": "doeltemperatuur min kamertemperatuur, in °C",
+                        }
+                        if is_dutch
+                        else {
+                            "y": "predicted warm-up time in minutes",
+                            "ΔT": "target temperature minus room temperature, in °C",
+                        }
+                    ),
+                    "equation_explanation": (
+                        f"De mediaan van {rate_samples} schone historische metingen is "
+                        f"{self.coordinator.historical_rate:.4f} °C/min "
+                        f"({self.coordinator.historical_rate * 60:.2f} °C/uur). "
+                        f"De omgekeerde snelheid is {minutes_per_degree:.1f} minuten per °C. "
+                        f"Vermenigvuldig die met de temperatuurkloof; begrens daarna op "
+                        f"0–{self.coordinator.max_lead_minutes} minuten."
+                        if is_dutch
+                        else (
+                            f"The median of {rate_samples} clean historical measurements is "
+                            f"{self.coordinator.historical_rate:.4f} °C/min "
+                            f"({self.coordinator.historical_rate * 60:.2f} °C/hour). "
+                            f"Its reciprocal is {minutes_per_degree:.1f} minutes per °C. "
+                            "Multiply that by the temperature gap, then cap the result at "
+                            f"0–{self.coordinator.max_lead_minutes} minutes."
+                        )
+                    ),
                 }
             )
+        # Keep the fitted equation available for diagnostics, while making the
+        # sensor state show the estimator that currently produced the estimate.
+        details["fitted_model_equation"] = details["equation"]
+        details["active_estimator"] = (self.coordinator.data or {}).get(
+            "rate_source", "fallback"
+        )
+        details["learned_heat_rate_c_per_minute"] = (self.coordinator.data or {}).get(
+            "learned_rate"
+        )
+        details["historical_rate_sample_count"] = (
+            self.coordinator.historical_rate_sample_count
+        )
+        details["historical_heat_rate_c_per_minute"] = self.coordinator.historical_rate
+        is_dutch = (getattr(self.hass.config, "language", "en") or "en").lower().startswith("nl")
+        data = self.coordinator.data or {}
+        current_temp = data.get("current_temperature")
+        target_temp = data.get("target_temperature")
+        gap = (
+            max(0.0, float(target_temp) - float(current_temp))
+            if current_temp is not None and target_temp is not None
+            else None
+        )
+        details["current_temperature_gap_c"] = gap
+        source = details["active_estimator"]
+        equation = details["fitted_model_equation"]
+        explanation = ""
+        if source in ("regression", "weather_regression") and details["status"] == "ready":
+            estimate = data.get("minutes_to_target")
+            explanation = (
+                f"The regression model gives {estimate} minutes for the current conditions."
+                if not is_dutch
+                else f"Het regressiemodel schat voor de huidige omstandigheden {estimate} minuten."
+            )
+        elif source in ("observed_heating_rate", "historical_heating_rate"):
+            rate = (
+                data.get("learned_rate")
+                if source == "observed_heating_rate"
+                else self.coordinator.historical_rate
+            )
+            if rate:
+                minutes_per_degree = 1.0 / float(rate)
+                equation = (
+                    f"y = clamp(0, {self.coordinator.max_lead_minutes}, "
+                    f"{minutes_per_degree:.3f} × ΔT)"
+                )
+                if gap is not None:
+                    uncapped = minutes_per_degree * gap
+                    estimate = min(self.coordinator.max_lead_minutes, uncapped)
+                    explanation = (
+                        f"{minutes_per_degree:.1f} minutes per °C × {gap:.2f} °C gap = "
+                        f"{uncapped:.1f} minutes, capped at {estimate:.1f} minutes."
+                        if not is_dutch
+                        else f"{minutes_per_degree:.1f} minuten per °C × een kloof van "
+                        f"{gap:.2f} °C = {uncapped:.1f} minuten, begrensd op "
+                        f"{estimate:.1f} minuten."
+                    )
+                if source == "historical_heating_rate":
+                    details["equation_explanation"] = (
+                        f"The reciprocal of the median of {self.coordinator.historical_rate_sample_count} "
+                        f"clean historical temperature rises ({float(rate):.4f} °C/min) gives "
+                        f"{minutes_per_degree:.1f} minutes per °C."
+                        if not is_dutch
+                        else f"Het omgekeerde van de mediaan van "
+                        f"{self.coordinator.historical_rate_sample_count} schone historische "
+                        f"temperatuurstijgingen ({float(rate):.4f} °C/min) is "
+                        f"{minutes_per_degree:.1f} minuten per °C."
+                    )
+        elif source == "already_at_temperature":
+            equation = "y = 0 (doel al bereikt)" if is_dutch else "y = 0 (target already reached)"
+            if current_temp is not None and target_temp is not None:
+                explanation = (
+                    f"De kamer is {current_temp:.2f} °C en het doel {target_temp:.2f} °C; "
+                    "voorverwarmen is niet nodig."
+                    if is_dutch
+                    else f"The room is {current_temp:.2f} °C and the target is "
+                    f"{target_temp:.2f} °C, so no preheat is needed."
+                )
+        else:
+            rate = self.coordinator.fallback_minutes_per_degree
+            equation = (
+                f"y = clamp(0, {self.coordinator.max_lead_minutes}, {rate:.3f} × ΔT)"
+            )
+            if gap is not None:
+                estimate = min(self.coordinator.max_lead_minutes, rate * gap)
+                explanation = (
+                    f"Fallback: {rate:.1f} minutes per °C × {gap:.2f} °C gap; "
+                    f"the result is capped at {estimate:.1f} minutes."
+                    if not is_dutch
+                    else f"Terugval: {rate:.1f} minuten per °C × een kloof van "
+                    f"{gap:.2f} °C; begrensd op {estimate:.1f} minuten."
+                )
+        details["equation"] = equation
+        details["active_estimator_equation"] = equation
+        if explanation:
+            details["active_estimator_explanation"] = explanation
         return details
 
     @property
     def native_value(self) -> str:
-        return str(self._model_details()["equation"])
+        details = self._model_details()
+        return str(details["active_estimator_equation"])
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         data = self.coordinator.data or {}
         details = self._model_details()
-        source = data.get("rate_source", "fallback")
-        details["active_estimator"] = source
-        details["learned_heat_rate_c_per_minute"] = data.get("learned_rate")
-        details["historical_rate_sample_count"] = self.coordinator.historical_rate_sample_count
-        details["historical_heat_rate_c_per_minute"] = self.coordinator.historical_rate
-        if source in ("regression", "weather_regression") and details["status"] == "ready":
-            details["active_estimator_equation"] = details["equation"]
-        elif source in ("observed_heating_rate", "historical_heating_rate") and data.get(
-            "learned_rate"
-        ):
-            minutes_per_degree = 1.0 / float(data["learned_rate"])
-            details["active_estimator_equation"] = (
-                f"y = clamp(0, {self.coordinator.max_lead_minutes}, "
-                f"{minutes_per_degree:.3f} × ΔT)"
-            )
-        elif source == "already_at_temperature":
-            details["active_estimator_equation"] = "y = 0 (target already reached)"
-        else:
-            details["active_estimator_equation"] = (
-                f"y = clamp(0, {self.coordinator.max_lead_minutes}, "
-                f"{self.coordinator.fallback_minutes_per_degree:.3f} × ΔT)"
+        is_dutch = (getattr(self.hass.config, "language", "en") or "en").lower().startswith("nl")
+        if details["model_type"] == "historical_heating_rate":
+            details["sample_count_explanation"] = (
+                f"{details['sample_count']} completed warm-up example(s) for regression; "
+                f"{self.coordinator.historical_rate_sample_count} separate historical "
+                "temperature-rise measurements for the rate model."
+                if not is_dutch
+                else (
+                    f"{details['sample_count']} volledige warm-upvoorbeelden voor regressie; "
+                    f"{self.coordinator.historical_rate_sample_count} aparte historische "
+                    "temperatuurstijgingen voor het snelheidsmodel."
+                )
             )
         return details
 
@@ -244,17 +363,19 @@ class NextStartProposalSensor(CoordinatorEntity[EarlyStartCoordinator], SensorEn
         }
 
 
-class CalendarSyncSensor(CoordinatorEntity[EarlyStartCoordinator], SensorEntity):
-    """Show calendar parsing, synchronization, and fetch-button status."""
+class CalendarLastSyncSensor(CoordinatorEntity[EarlyStartCoordinator], SensorEntity):
+    """Show when the selected calendar was last synchronized successfully."""
 
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_has_entity_name = True
-    _attr_icon = "mdi:calendar-sync"
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+    _attr_icon = "mdi:calendar-clock"
+    _attr_translation_key = "calendar_last_sync"
 
     def __init__(self, coordinator: EarlyStartCoordinator, entry: ConfigEntry) -> None:
         super().__init__(coordinator)
         self._attr_unique_id = f"{entry.entry_id}_calendar_sync"
-        self._attr_name = "Calendar sync"
+        self._attr_name = "Calendar last sync"
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, entry.entry_id)},
             name=entry.title,
@@ -263,13 +384,17 @@ class CalendarSyncSensor(CoordinatorEntity[EarlyStartCoordinator], SensorEntity)
         )
 
     @property
-    def native_value(self) -> str:
-        return str((self.coordinator.data or {}).get("calendar_sync_state", "not_configured"))
+    def native_value(self) -> datetime | None:
+        value = (self.coordinator.data or {}).get("calendar_last_sync")
+        if isinstance(value, datetime):
+            return dt_util.as_utc(value)
+        return dt_util.parse_datetime(value) if isinstance(value, str) else None
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         data = self.coordinator.data or {}
         return {
+            "sync_status": data.get("calendar_sync_state", "not_configured"),
             "message": data.get("calendar_sync_message", "Waiting for the first calendar check."),
             "calendar_entity": data.get("calendar_entity"),
             "event_count": data.get("calendar_event_count", 0),
