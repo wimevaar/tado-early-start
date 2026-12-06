@@ -28,6 +28,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
             HistoryTrainingSensor(coordinator, entry),
             WarmupModelSensor(coordinator, entry),
             NextStartProposalSensor(coordinator, entry, entry_data["schedules"]),
+            CalendarSyncSensor(coordinator, entry),
         ]
     )
 
@@ -222,4 +223,39 @@ class NextStartProposalSensor(CoordinatorEntity[EarlyStartCoordinator], SensorEn
             "schedule_status": schedule.get("status"),
             "dry_run": bool(schedule.get("dry_run", False)),
             "climate_entity": schedule.get("climate_entity"),
+        }
+
+
+class CalendarSyncSensor(CoordinatorEntity[EarlyStartCoordinator], SensorEntity):
+    """Show calendar parsing, synchronization, and fetch-button status."""
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_has_entity_name = True
+    _attr_icon = "mdi:calendar-sync"
+
+    def __init__(self, coordinator: EarlyStartCoordinator, entry: ConfigEntry) -> None:
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{entry.entry_id}_calendar_sync"
+        self._attr_name = "Calendar sync"
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, entry.entry_id)},
+            name=entry.title,
+            manufacturer="tado",
+            model="Early Start helper",
+        )
+
+    @property
+    def native_value(self) -> str:
+        return str((self.coordinator.data or {}).get("calendar_sync_state", "not_configured"))
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        data = self.coordinator.data or {}
+        return {
+            "message": data.get("calendar_sync_message", "Waiting for the first calendar check."),
+            "event_count": data.get("calendar_event_count", 0),
+            "invalid_event_count": data.get("calendar_invalid_event_count", 0),
+            "last_fetch_attempt": data.get("calendar_last_fetch_attempt"),
+            "last_fetch_success": data.get("calendar_last_fetch_success"),
+            "last_fetch_error": data.get("calendar_last_fetch_error"),
         }

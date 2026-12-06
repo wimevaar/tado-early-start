@@ -4,14 +4,21 @@ A Home Assistant custom integration that estimates how long a tado X room needs
 to reach a temperature, then sends the setpoint early enough for the room to be
 near that temperature at a chosen time.
 
-> **HACS availability:** HACS cannot access private GitHub repositories. This
-> repository is currently private, so it cannot yet be installed through HACS.
-> When the repository is public, add it in HACS as a custom repository of type
+[![HACS Custom](https://img.shields.io/badge/HACS-Custom-orange.svg)](#install-through-hacs)
+[![Open this repository in Home Assistant](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=wimevaar&repository=tado-early-start&category=integration)
+[![Set up tado Early Start in Home Assistant](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=tado_early_start)
+[![License: Unlicense](https://img.shields.io/badge/License-Unlicense-blue.svg)](LICENSE)
+
+Use the repository button to add or open this integration in HACS or the Home
+Assistant Marketplace. After installing it, use the setup button to open the
+integration's configuration flow in your own Home Assistant instance.
+
+> **HACS:** Add this repository in HACS as a custom repository of type
 > **Integration**. Inclusion in HACS's default store is a separate review process.
 
 ## Install through HACS
 
-After the repository is public, open HACS, choose **Custom repositories**, add
+Open HACS, choose **Custom repositories**, add
 `https://github.com/wimevaar/tado-early-start`, and select **Integration**. Then
 install **tado Early Start** and restart Home Assistant.
 
@@ -28,27 +35,41 @@ and can take a while; it does not block Home Assistant startup. The **Historical
 training** sensor shows its status and processing progress. All model
 temperatures are converted to °C internally.
 
-For automatic early starts, also select that room's Tado weekly-plan calendar.
-With Tado Hijack, select the matching **Fetch Weekly Plan** button as well. The
-integration presses that button during setup and every 15 minutes by default
-(configurable from 5 to 360 minutes), and checks the calendar every five
-minutes. Calendar changes are also synchronized immediately when Home Assistant
-updates the calendar entity. It recognizes timed events whose
-summary is a temperature such as `18 °C`; if the summary has no temperature, it
-can read the JSON plan in the event description (`start`, `end`, `temperature`).
+For automatic early starts, select the room's Tado weekly-plan calendar. With
+Tado Hijack, also select the matching **Fetch Weekly Plan** button. The
+integration presses it during setup and every 15 minutes by default; change the
+interval from 5 to 360 minutes in options. Failed presses are recorded and are
+not retried more often than that interval. It checks events every five minutes
+and also synchronizes when Home Assistant updates the calendar entity. Reusing
+one button for multiple rooms is supported; the integration shares a refresh
+cooldown to avoid pressing it once per room.
+
+The calendar must expose timed events with a valid start and end. A block is
+recognized when its summary is a temperature such as `18 °C`, or when its
+description is a JSON array of plan blocks with `start`, `end`, and
+`temperature` fields. Plan times are interpreted in the Home Assistant timezone,
+including blocks that cross midnight. All-day events, ambiguous overlapping
+JSON blocks, invalid local times during daylight-saving changes, and events
+without a valid temperature cannot be used. If any returned event is invalid,
+the integration keeps existing pending schedules rather than guessing across
+incomplete data. The
+**Calendar sync** diagnostic sensor reports unavailable calendars, unrecognized
+events, failed fetches, and the last successful fetch time.
+
 Only a rise from the preceding contiguous setpoint creates an early start.
-Repeated equal setpoints and falling setpoints do not. Edits and deletions
-remove or update starts that have not begun yet. Once heating has started, the
-integration leaves the running warm-up alone. Events must include valid start
-and end date-times and a Celsius setpoint; all-day or unrecognized events are
-ignored. A calendar is optional, so existing entries keep their manual
-`schedule` and `cancel` behavior.
-The first fetched plan establishes a baseline. If a later fetch changes the
-temperature of the currently active block upward by at least the climate's
-`target_temp_step` (0.5 °C for the Tado living-room entity observed here), the
-new setpoint is sent to Tado immediately; an unchanged, lower, or sub-step
-change does not trigger. Future rising changes still use the learned early-start
-time.
+Repeated equal setpoints and falling setpoints do not. Edits or deletions update
+or remove starts that have not begun. Once an early start is running, a later
+calendar edit or deletion does not interrupt that warm-up. If the currently
+active block is edited upward by at least one climate `target_temp_step`, the
+new setpoint is sent immediately. The first fetched plan is only a baseline, so
+an initial fetch does not cause a surprise setpoint change.
+
+The integration sends a one-time climate setpoint when an early start begins;
+it does not send a separate restore command. It expects Tado/Hijack to resume
+the weekly plan at the next scheduled block. Confirm this behavior for your
+Tado setup, especially if you also make manual setpoint changes. A calendar is
+optional, so entries without one keep the manual `schedule` and `cancel`
+services.
 
 If another heater can warm the same room, select its climate, switch, or
 input-boolean entity as the supplemental heater status. Learning pauses while
@@ -70,9 +91,9 @@ the selected entity to exclude past active periods.
 The maximum preheat time is adjustable per room in integration options; calendar
 and manual schedules use the same setting (60 minutes by default, configurable
 from 15 to 360 minutes).
-Enable **Dry run** in the integration options to calculate these schedules
-without calling the Tado Hijack fetch button or changing a climate mode or
-setpoint. The **Next early start proposal** diagnostic timestamp sensor shows
+Enable **Dry run** in integration options to calculate these schedules without
+calling the Tado Hijack fetch button or changing a climate mode or setpoint. The
+**Next early start proposal** diagnostic timestamp sensor shows
 the proposed start; its attributes include the ready-by time, target
 temperature, lead time, schedule source, and status. Dry run still reads the
 selected HA calendar, but the weekly plan must already be available there.
@@ -138,19 +159,21 @@ mode: single
 
 The automation can run before the desired time; scheduling starts as soon as
 the call is made and the integration waits until the calculated start time.
-The climate setpoint stays active afterward, so the tado schedule or a later
-automation can take over. Call `tado_early_start.cancel` with the room's climate
-entity to remove its pending schedules.
+The requested climate setpoint stays active until Tado, a user, or another
+automation changes it. The integration does not send a separate restore
+command; for a Tado weekly plan, verify that Tado/Hijack applies the next block
+as expected. Call `tado_early_start.cancel` with the room's climate entity to
+remove its pending schedules.
 
-To submit this integration for inclusion in HACS's default store, the repository
-must be public and also pass HACS validation and Home Assistant Hassfest. HACS
-requires an OSI-approved license and a published GitHub release for default
-store submissions. This repository does not yet include a license; choose one
-before making it public or submitting it to the default store.
+For HACS default-store inclusion, follow the current HACS submission criteria
+and run its validation tools. This repository includes the Unlicense; see
+`LICENSE` for its terms.
 
 If the climate entity is off when early start begins, the integration switches
 it to heat and then sets the requested temperature. In auto mode, it only sets
-the temperature and leaves the mode unchanged.
+the temperature and leaves the mode unchanged. The Tado/Hijack schedule should
+apply its next setpoint at its normal block boundary; the integration does not
+force a mode or setpoint restoration at that time.
 
 ## Limits
 
@@ -163,3 +186,12 @@ the temperature and leaves the mode unchanged.
   they are less reliable than runs where the target was reached.
 - Heat-up time also depends on ventilation, occupancy, heating output, and
   thermal mass. The estimate is a guide, bounded by the maximum lead setting.
+
+## Run the calendar logic tests
+
+The calendar parser and transition rules have unit tests that do not need a
+running Home Assistant instance. From the repository root, run:
+
+```sh
+python3 -m unittest discover -s tests -v
+```

@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
-import json
 import logging
-import re
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
@@ -21,12 +19,18 @@ from .const import (
     CONF_CALENDAR_REFRESH_INTERVAL_MINUTES,
     CONF_DRY_RUN,
     DEFAULT_CALENDAR_REFRESH_INTERVAL_MINUTES,
+    DOMAIN,
     MIN_CALENDAR_REFRESH_INTERVAL_MINUTES,
 )
 from .coordinator import EarlyStartCoordinator
+from .calendar_logic import (
+    CalendarEvent,
+    find_rising_transitions,
+    obsolete_pending_schedule_ids,
+    parse_event,
+)
 
 _LOGGER = logging.getLogger(__name__)
-_TEMPERATURE_RE = re.compile(r"^\s*(-?\d+(?:[.,]\d+)?)\s*°?\s*C\s*$", re.IGNORECASE)
 _LOOKAHEAD_DAYS = 7
 
 
@@ -35,7 +39,9 @@ def configured_calendar(entry: ConfigEntry) -> str | None:
     return entry.options.get(CONF_CALENDAR_ENTITY, entry.data.get(CONF_CALENDAR_ENTITY))
 
 
-async def async_update_calendar(hass: HomeAssistant, entry: ConfigEntry, entry_data: dict[str, Any]) -> None:
+async def async_update_calendar(
+    hass: HomeAssistant, entry: ConfigEntry, entry_data: dict[str, Any]
+) -> None:
     """Refresh a selected Tado plan when due, then reconcile calendar schedules."""
     calendar_entity = configured_calendar(entry)
     entry_data["dry_run"] = bool(
@@ -45,24 +51,35 @@ async def async_update_calendar(hass: HomeAssistant, entry: ConfigEntry, entry_d
         # Dry run must not invoke even the Tado Hijack fetch button. It can still
         # read the already available HA calendar events to calculate proposals.
         if not entry_data["dry_run"]:
-            await async_refresh_plan_if_due(hass, entry, entry_data["calendar_store"])
+            await async_refresh_plan_if_due(hass, entry, entry_data)
     await async_sync_calendar_schedules(
         hass, calendar_entity, entry_data["coordinator"], entry_data
     )
 
 
 async def async_refresh_plan_if_due(
-    hass: HomeAssistant, entry: ConfigEntry, store: Store
+    hass: HomeAssistant, entry: ConfigEntry, entry_data: dict[str, Any]
 ) -> None:
     """Press the selected room's Tado Hijack fetch button when due."""
     button_entity = entry.options.get(
         CONF_CALENDAR_REFRESH_BUTTON, entry.data.get(CONF_CALENDAR_REFRESH_BUTTON)
     )
-    if not button_entity or hass.states.get(button_entity) is None:
+    if not button_entity:
         return
 
+    store: Store = entry_data["calendar_store"]
     saved = await store.async_load() or {}
-    last_refresh = dt_util.parse_datetime(saved.get("last_refresh", ""))
+    entry_data["calendar_last_fetch_attempt"] = saved.get("last_attempt")
+    entry_data["calendar_last_fetch_success"] = saved.get("last_refresh")
+    entry_data["calendar_last_fetch_error"] = saved.get("last_error")
+    _publish_fetch_status(entry_data)
+    if hass.states.get(button_entity) is None:
+        entry_data["calendar_last_fetch_error"] = (
+            "Selected Fetch Weekly Plan button is unavailable"
+        )
+        _publish_fetch_status(entry_data)
+        return
+    last_attempt = dt_util.parse_datetime(saved.get("last_attempt", ""))
     now = dt_util.utcnow()
     calendar_entity = configured_calendar(entry)
     refresh_interval = max(
@@ -78,12 +95,42 @@ async def async_refresh_plan_if_due(
         ),
     )
     if (
-        last_refresh is not None
+        last_attempt is not None
         and saved.get("button_entity") == button_entity
         and saved.get("calendar_entity") == calendar_entity
-        and now - last_refresh < timedelta(minutes=refresh_interval)
+        and now - last_attempt < timedelta(minutes=refresh_interval)
     ):
         return
+
+    # Avoid duplicate calls when multiple rooms accidentally select one button.
+    recent_attempts = hass.data.setdefault(DOMAIN, {}).setdefault(
+        "button_refresh_attempts", {}
+    )
+    shared_attempt = recent_attempts.get(button_entity)
+    if shared_attempt is not None and now - shared_attempt < timedelta(
+        minutes=refresh_interval
+    ):
+        await store.async_save(
+            {
+                **saved,
+                "last_attempt": shared_attempt.isoformat(),
+                "button_entity": button_entity,
+                "calendar_entity": calendar_entity,
+            }
+        )
+        _publish_fetch_status(entry_data)
+        return
+
+    recent_attempts[button_entity] = now
+    attempt_data = {
+        **saved,
+        "last_attempt": now.isoformat(),
+        "button_entity": button_entity,
+        "calendar_entity": calendar_entity,
+    }
+    await store.async_save(attempt_data)
+    entry_data["calendar_last_fetch_attempt"] = now.isoformat()
+    _publish_fetch_status(entry_data)
 
     try:
         await hass.services.async_call(
@@ -91,15 +138,21 @@ async def async_refresh_plan_if_due(
         )
     except Exception:  # noqa: BLE001 - a plan refresh must not stop room control
         _LOGGER.exception("Could not refresh the Tado weekly plan using %s", button_entity)
+        entry_data["calendar_last_fetch_error"] = "Fetch Weekly Plan button call failed"
+        await store.async_save(
+            {**attempt_data, "last_error": entry_data["calendar_last_fetch_error"]}
+        )
+        _set_calendar_status(
+            entry_data["coordinator"],
+            "Fetch Weekly Plan failed; retry is limited by the configured interval.",
+        )
+        _publish_fetch_status(entry_data)
         return
 
-    await store.async_save(
-        {
-            "last_refresh": now.isoformat(),
-            "button_entity": button_entity,
-            "calendar_entity": calendar_entity,
-        }
-    )
+    entry_data["calendar_last_fetch_error"] = None
+    entry_data["calendar_last_fetch_success"] = now.isoformat()
+    await store.async_save({**attempt_data, "last_refresh": now.isoformat(), "last_error": None})
+    _publish_fetch_status(entry_data)
     _LOGGER.debug("Refreshed the Tado weekly plan using %s", button_entity)
 
 
@@ -112,13 +165,26 @@ async def async_sync_calendar_schedules(
     """Create, update, and remove pending schedules from rising setpoint events."""
     if not calendar_entity:
         await _remove_pending_calendar_schedules(entry_data, None)
+        _set_calendar_status(
+            coordinator, "No calendar selected.", state="not_configured"
+        )
         return
     await _remove_pending_calendar_schedules(entry_data, calendar_entity)
     calendar_state = hass.states.get(calendar_entity)
     if calendar_state is None:
         await _remove_pending_calendar_schedules(entry_data, None)
+        _set_calendar_status(
+            coordinator,
+            f"Calendar entity {calendar_entity} was not found.",
+            state="unavailable",
+        )
         return
     if calendar_state.state in ("unavailable", "unknown"):
+        _set_calendar_status(
+            coordinator,
+            f"Calendar entity {calendar_entity} is {calendar_state.state}.",
+            state="unavailable",
+        )
         return
 
     now = dt_util.utcnow()
@@ -138,6 +204,11 @@ async def async_sync_calendar_schedules(
         )
     except Exception:  # noqa: BLE001 - retain pending schedules through calendar outages
         _LOGGER.exception("Could not read Tado calendar events from %s", calendar_entity)
+        _set_calendar_status(
+            coordinator,
+            "Could not read calendar events; pending schedules were kept.",
+            state="error",
+        )
         return
 
     calendar_result = response.get(calendar_entity) if isinstance(response, dict) else None
@@ -145,22 +216,40 @@ async def async_sync_calendar_schedules(
         calendar_result = response
     if not isinstance(calendar_result, dict) or not isinstance(calendar_result.get("events"), list):
         _LOGGER.warning("Calendar %s returned an unexpected event response", calendar_entity)
+        _set_calendar_status(
+            coordinator,
+            "Calendar returned an unexpected event response; pending schedules were kept.",
+            state="error",
+        )
         return
 
-    events: list[dict[str, Any] | None] = []
+    events: list[CalendarEvent | None] = []
     for raw_event in calendar_result["events"]:
-        parsed = _parse_event(raw_event, hass)
+        parsed = parse_event(raw_event, dt_util.get_time_zone(hass.config.time_zone))
         if parsed is None:
             _LOGGER.debug("Skipping an invalid or temperature-free event from %s", calendar_entity)
             events.append(None)
             continue
         events.append(parsed)
-    valid_events = sorted((event for event in events if event is not None), key=lambda event: event["start"])
+    valid_events = sorted(
+        (event for event in events if event is not None),
+        key=lambda event: event.start,
+    )
     if len(valid_events) != len(events):
+        invalid_event_count = len(events) - len(valid_events)
         # Do not infer a temperature transition across an event we could not parse.
-        events = valid_events
         # Keep a marker at the relevant point by refusing to reconcile on partial data.
-        _LOGGER.warning("Calendar %s contained invalid events; keeping existing schedules", calendar_entity)
+        _LOGGER.warning(
+            "Calendar %s contained invalid events; keeping existing schedules",
+            calendar_entity,
+        )
+        _set_calendar_status(
+            coordinator,
+            f"Calendar returned {invalid_event_count} invalid or unrecognized event(s); pending schedules were kept.",
+            state="invalid_events",
+            event_count=len(events),
+            invalid_event_count=invalid_event_count,
+        )
         return
     events = valid_events
 
@@ -171,10 +260,7 @@ async def async_sync_calendar_schedules(
         if saved_calendar.get("calendar_entity") == calendar_entity
         else {}
     )
-    snapshot = {
-        _event_key(event): event["temperature"]
-        for event in events
-    }
+    snapshot = {event.key: event.temperature for event in events}
     climate_state = hass.states.get(coordinator.climate_entity)
     try:
         hysteresis_c = max(
@@ -189,33 +275,21 @@ async def async_sync_calendar_schedules(
         hysteresis_c = 0.5
 
     targets: dict[str, tuple[datetime, float, bool]] = {}
-    immediate_targets: dict[str, tuple[dict[str, Any], float]] = {}
+    immediate_targets: dict[str, tuple[CalendarEvent, float]] = {}
     present_schedule_ids: set[str] = set()
     current_event_keys: set[str] = set()
-    previous: dict[str, Any] | None = None
     for event in events:
-        current_event_keys.add(_event_key(event))
-        if previous is not None:
-            contiguous = abs((event["start"] - previous["end"]).total_seconds()) <= 60
-            rise = event["temperature"] - previous["temperature"]
-            if contiguous and rise >= hysteresis_c - 0.001:
-                schedule_id = f"calendar:{calendar_entity}:{event['start'].isoformat()}"
-                present_schedule_ids.add(schedule_id)
-                if event["start"] > now:
-                    targets[schedule_id] = (event["start"], event["temperature"], False)
-                elif event["start"] <= now < event["end"]:
-                    old_temperature = previous_snapshot.get(_event_key(event))
-                    if (
-                        old_temperature is not None
-                        and event["temperature"] - float(old_temperature)
-                        >= hysteresis_c - 0.001
-                    ):
-                        immediate_id = (
-                            f"calendar-change:{calendar_entity}:{_event_key(event)}:"
-                            f"{event['temperature']:.2f}"
-                        )
-                        immediate_targets[immediate_id] = (event, event["temperature"])
-        previous = event
+        current_event_keys.add(event.key)
+
+    for transition in find_rising_transitions(events, now, hysteresis_c, previous_snapshot):
+        event = transition.event
+        if transition.active_now:
+            immediate_id = f"calendar-change:{calendar_entity}:{event.key}:{event.temperature:.2f}"
+            immediate_targets[immediate_id] = (event, event.temperature)
+        else:
+            schedule_id = f"calendar:{calendar_entity}:{event.start.isoformat()}"
+            present_schedule_ids.add(schedule_id)
+            targets[schedule_id] = (event.start, event.temperature, False)
 
     schedules = entry_data["schedules"]
     climate_entity = coordinator.climate_entity
@@ -281,48 +355,23 @@ async def async_sync_calendar_schedules(
             "climate_entity": climate_entity,
             "schedule_source": "calendar_change",
             "calendar_entity": calendar_entity,
-            "calendar_event_key": _event_key(event),
+            "calendar_event_key": event.key,
             "start_immediately": True,
         }
         changed = True
 
-    for schedule_id, schedule in list(schedules.items()):
-        if (
-            schedule.get("schedule_source") == "calendar_change"
-            and schedule.get("status") in {"waiting", "dry_run", "dry_run_complete"}
-            and (
-                schedule.get("calendar_entity") != calendar_entity
-                or schedule.get("calendar_event_key") not in current_event_keys
-                or abs(
-                    float(
-                        snapshot.get(schedule.get("calendar_event_key"), float("inf"))
-                    )
-                    - float(schedule.get("target_temperature", float("nan")))
-                )
-                > 0.001
-            )
-        ):
-            schedules.pop(schedule_id)
-            changed = True
-            continue
-        if (
-            schedule.get("schedule_source") == "calendar"
-            and schedule.get("status") in {"waiting", "dry_run", "dry_run_complete"}
-            and (
-                schedule.get("calendar_entity") != calendar_entity
-                or (
-                    schedule_id not in targets
-                    and not (
-                        schedule_id in present_schedule_ids
-                        and schedule.get("status") in {"dry_run", "dry_run_complete"}
-                        and isinstance(schedule.get("ready_at"), datetime)
-                        and schedule["ready_at"] > now
-                    )
-                )
-            )
-        ):
-            schedules.pop(schedule_id)
-            changed = True
+    obsolete_ids = obsolete_pending_schedule_ids(
+        schedules,
+        calendar_entity=calendar_entity,
+        now=now,
+        target_schedule_ids=set(targets),
+        present_schedule_ids=present_schedule_ids,
+        current_event_keys=current_event_keys,
+        snapshot=snapshot,
+    )
+    for schedule_id in obsolete_ids:
+        schedules.pop(schedule_id)
+        changed = True
 
     if changed:
         await entry_data["store"].async_save(entry_data["serialize_schedules"](schedules))
@@ -332,6 +381,21 @@ async def async_sync_calendar_schedules(
             len(immediate_targets),
             calendar_entity,
         )
+
+    fetch_error = entry_data.get("calendar_last_fetch_error")
+    status_message = (
+        f"Read {len(events)} calendar event(s); synchronized {len(targets)} future "
+        f"rise(s) and {len(immediate_targets)} active change(s)."
+    )
+    if fetch_error:
+        status_message += f" The latest Fetch Weekly Plan attempt failed: {fetch_error}."
+    _set_calendar_status(
+        coordinator,
+        status_message,
+        state="fetch_error" if fetch_error else "ok",
+        event_count=len(events),
+        invalid_event_count=0,
+    )
 
     if (
         saved_calendar.get("calendar_entity") != calendar_entity
@@ -354,7 +418,7 @@ async def _remove_pending_calendar_schedules(
     removed = False
     for schedule_id, schedule in list(schedules.items()):
         if (
-            schedule.get("schedule_source") == "calendar"
+            schedule.get("schedule_source") in {"calendar", "calendar_change"}
             and schedule.get("status") in {"waiting", "dry_run", "dry_run_complete"}
             and (calendar_entity is None or schedule.get("calendar_entity") != calendar_entity)
         ):
@@ -364,91 +428,37 @@ async def _remove_pending_calendar_schedules(
         await entry_data["store"].async_save(entry_data["serialize_schedules"](schedules))
 
 
-def _event_key(event: dict[str, Any]) -> str:
-    """Build a stable key for one calendar block across fetches."""
-    return f"{event['start'].isoformat()}|{event['end'].isoformat()}"
+def _set_calendar_status(
+    coordinator: EarlyStartCoordinator,
+    message: str,
+    *,
+    state: str = "error",
+    event_count: int = 0,
+    invalid_event_count: int = 0,
+) -> None:
+    """Publish the latest calendar synchronization result to diagnostic sensors."""
+    data = coordinator.data or {}
+    coordinator.async_set_updated_data(
+        {
+            **data,
+            "calendar_sync_state": state,
+            "calendar_sync_message": message,
+            "calendar_event_count": event_count,
+            "calendar_invalid_event_count": invalid_event_count,
+        }
+    )
 
 
-def _parse_event(raw_event: Any, hass: HomeAssistant) -> dict[str, Any] | None:
-    """Extract a valid, timed setpoint block from a calendar.get_events result."""
-    if not isinstance(raw_event, dict):
-        return None
-    start = _parse_local_datetime(raw_event.get("start"), hass)
-    end = _parse_local_datetime(raw_event.get("end"), hass)
-    if start is None or end is None or end <= start:
-        return None
-
-    temperature = _temperature_from_summary(raw_event.get("summary"))
-    if temperature is None:
-        temperature = _temperature_from_plan(raw_event.get("description"), start)
-    if temperature is None:
-        return None
-    return {"start": start, "end": end, "temperature": temperature}
-
-
-def _parse_local_datetime(value: Any, hass: HomeAssistant) -> datetime | None:
-    """Parse an ISO calendar date-time and interpret naive values in HA's zone."""
-    if not isinstance(value, str):
-        return None
-    parsed = dt_util.parse_datetime(value)
-    if parsed is None:
-        return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=dt_util.get_time_zone(hass.config.time_zone))
-    return parsed
-
-
-def _temperature_from_summary(value: Any) -> float | None:
-    """Parse Tado Hijack summaries such as '18 °C'."""
-    if not isinstance(value, str):
-        return None
-    match = _TEMPERATURE_RE.fullmatch(value)
-    if match is None:
-        return None
-    try:
-        return float(match.group(1).replace(",", "."))
-    except ValueError:
-        return None
-
-
-def _temperature_from_plan(description: Any, event_start: datetime) -> float | None:
-    """Fallback to the Tado Hijack JSON plan in event descriptions."""
-    if not isinstance(description, str):
-        return None
-    try:
-        blocks = json.loads(description)
-    except (TypeError, ValueError):
-        return None
-    if not isinstance(blocks, list):
-        return None
-    event_minute = event_start.hour * 60 + event_start.minute
-    for block in blocks:
-        if not isinstance(block, dict):
-            continue
-        start = _minute_of_day(block.get("start"))
-        end = _minute_of_day(block.get("end"))
-        try:
-            temperature = float(block.get("temperature"))
-        except (TypeError, ValueError):
-            continue
-        if start is None or end is None:
-            continue
-        contains_start = start <= event_minute < end if end > start else event_minute >= start
-        if contains_start:
-            return temperature
-    return None
-
-
-def _minute_of_day(value: Any) -> int | None:
-    """Parse a Tado weekly-plan time such as '06:30'."""
-    if not isinstance(value, str):
-        return None
-    try:
-        hour_text, minute_text = value.split(":", maxsplit=1)
-        hour, minute = int(hour_text), int(minute_text)
-    except (TypeError, ValueError):
-        return None
-    if not 0 <= hour <= 24 or not 0 <= minute <= 59 or (hour == 24 and minute != 0):
-        return None
-    return hour * 60 + minute
+def _publish_fetch_status(entry_data: dict[str, Any]) -> None:
+    """Publish fetch-button attempts and errors for the calendar diagnostic sensor."""
+    coordinator: EarlyStartCoordinator = entry_data["coordinator"]
+    data = coordinator.data or {}
+    coordinator.async_set_updated_data(
+        {
+            **data,
+            "calendar_last_fetch_attempt": entry_data.get("calendar_last_fetch_attempt"),
+            "calendar_last_fetch_success": entry_data.get("calendar_last_fetch_success"),
+            "calendar_last_fetch_error": entry_data.get("calendar_last_fetch_error"),
+        }
+    )
 
