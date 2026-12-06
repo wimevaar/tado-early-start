@@ -3,7 +3,7 @@ import importlib
 import sys
 import types
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -43,13 +43,14 @@ LIVE_ATTRIBUTES = {
 class PlanTest(unittest.TestCase):
     def test_live_hijack_plan_accepts_midnight_end_and_produces_rises(self):
         local = ZoneInfo("Europe/Amsterdam")
-        now = datetime(2026, 12, 6, 4, tzinfo=UTC)
+        updated_at = datetime.fromisoformat(LIVE_ATTRIBUTES["updated_at"])
+        now = updated_at + timedelta(minutes=5)
         blocks = native_plan.expand_plan(LIVE_ATTRIBUTES, now, local)
         future = native_plan.rises(blocks, now)
 
         self.assertTrue(future)
-        self.assertEqual(future[0].start.astimezone(local).strftime("%H:%M"), "06:45")
-        self.assertEqual(future[0].temperature, 18)
+        self.assertEqual(future[0].start.astimezone(local).strftime("%H:%M"), "21:00")
+        self.assertEqual(future[0].temperature, 17.5)
         final = next(
             block for block in blocks
             if block.start.astimezone(local).strftime("%H:%M") == "22:00"
