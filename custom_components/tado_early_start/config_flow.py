@@ -8,6 +8,7 @@ from homeassistant import config_entries
 from homeassistant.core import callback
 from homeassistant.helpers import selector
 
+from .hijack_adapter import HijackAdapter
 from .const import (
     CONF_CLIMATE_ENTITY,
     CONF_CALENDAR_ENTITY,
@@ -114,10 +115,27 @@ class TadoEarlyStartOptionsFlow(config_entries.OptionsFlow):
     """Tune the estimate fallback and outdoor sensor."""
 
     async def async_step_init(self, user_input=None):
+        errors = {}
         if user_input is not None:
-            return self.async_create_entry(title="", data=user_input)
+            if user_input.get("active_control"):
+                gate_id = user_input.get("operator_gate_entity")
+                gate = self.hass.states.get(gate_id) if gate_id else None
+                climate = self.config_entry.data[CONF_CLIMATE_ENTITY]
+                status = await HijackAdapter(self.hass, climate).status()
+                if gate is None or gate.state not in ("on", "off"):
+                    errors["base"] = "missing_operator_gate"
+                elif not status or status.get("direct_cloud_route") is not True:
+                    errors["base"] = "missing_safe_contract"
+                else:
+                    user_input["confirmed_binding"] = [status["config_entry_id"], str(status["zone_id"])]
+            if not errors:
+                return self.async_create_entry(title="", data=user_input)
         schema = vol.Schema(
             {
+                vol.Optional("active_control", default=self.config_entry.options.get("active_control", False)):
+                    selector.BooleanSelector(),
+                vol.Optional("operator_gate_entity"):
+                    selector.EntitySelector(selector.EntitySelectorConfig(domain=["binary_sensor", "input_boolean", "switch"])),
                 vol.Required(
                     CONF_FALLBACK_MINUTES_PER_DEGREE,
                     default=self.config_entry.options.get(
@@ -198,4 +216,8 @@ class TadoEarlyStartOptionsFlow(config_entries.OptionsFlow):
                 ): vol.All(vol.Coerce(int), vol.Range(min=1, max=90)),
             }
         )
-        return self.async_show_form(step_id="init", data_schema=schema)
+        suggested = {**self.config_entry.options, **(user_input or {})}
+        return self.async_show_form(
+            step_id="init", data_schema=self.add_suggested_values_to_schema(schema, suggested),
+            errors=errors,
+        )

@@ -404,6 +404,10 @@ class NextStartProposalSensor(CoordinatorEntity[EarlyStartCoordinator], SensorEn
         schedule = self._next_schedule()
         data = self.coordinator.data or {}
         attributes: dict[str, Any] = {
+            "control_reason": data.get("control_reason"),
+            "paused": data.get("control_paused", False),
+            "timer_expires_at": data.get("timer_expires_at"),
+            "write_state": data.get("write_state"),
             "last_manual_action": data.get("last_manual_action"),
             "last_manual_action_at": data.get("last_manual_action_at"),
             "last_manual_action_schedules_affected": data.get(
@@ -422,6 +426,7 @@ class NextStartProposalSensor(CoordinatorEntity[EarlyStartCoordinator], SensorEn
                 "proposed_start_at": schedule["proposed_start_at"].isoformat(),
                 "proposed_lead_minutes": schedule.get("proposed_lead_minutes"),
                 "estimate_source": schedule.get("estimate_source"),
+                "schedule_control_reason": schedule.get("control_reason"),
                 "last_calculated_at": schedule.get("last_calculated_at"),
                 "schedule_source": schedule.get("schedule_source", "manual"),
                 "schedule_status": schedule.get("status"),

@@ -46,7 +46,7 @@ def parse_event(raw_event: Any, local_timezone: tzinfo) -> CalendarEvent | None:
 
     temperature = temperature_from_summary(raw_event.get("summary"))
     if temperature is None:
-        temperature = temperature_from_plan(raw_event.get("description"), start)
+        temperature = temperature_from_plan(raw_event.get("description"), start.astimezone(local_timezone))
     if temperature is None or not math.isfinite(temperature):
         return None
 
@@ -64,7 +64,7 @@ def find_rising_transitions(
     ordered = sorted(events, key=lambda event: event.start)
 
     for previous, current in zip(ordered, ordered[1:]):
-        contiguous = abs((current.start - previous.end).total_seconds()) <= 60
+        contiguous = current.start == previous.end
         if not contiguous or current.temperature - previous.temperature < minimum_rise_c - 0.001:
             continue
 

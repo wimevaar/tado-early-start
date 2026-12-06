@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from homeassistant.components.button import ButtonEntity, ButtonEntityDescription
 from homeassistant.config_entries import ConfigEntry
@@ -12,7 +12,7 @@ from homeassistant.helpers.entity import EntityCategory
 from homeassistant.util import dt as dt_util
 
 from .calendar_schedule import async_update_calendar
-from .const import CONF_DRY_RUN, CONF_HISTORY_TRAINING_ENABLED, DOMAIN
+from .const import CONF_HISTORY_TRAINING_ENABLED, DOMAIN
 from .coordinator import EarlyStartCoordinator
 from .history_training import start_history_import
 
@@ -36,49 +36,15 @@ async def _recalculate_pending_schedules(
     entry: ConfigEntry, entry_data: dict, *, refresh_measurements: bool
 ) -> tuple[datetime, int, int]:
     """Refresh waiting proposals without applying a Tado setpoint."""
-    coordinator: EarlyStartCoordinator = entry_data["coordinator"]
+    coordinator = entry_data["coordinator"]
     if refresh_measurements:
         await coordinator.async_refresh()
-    data = coordinator.data or {}
-    current_temp = data.get("current_temperature")
-    now = dt_util.utcnow()
-    affected = 0
-    skipped = 0
-    dry_run = entry.options.get(CONF_DRY_RUN, entry.data.get(CONF_DRY_RUN, False))
-
-    for schedule in entry_data["schedules"].values():
-        if schedule.get("status") != "waiting":
-            continue
-        ready_at = schedule.get("ready_at")
-        target = schedule.get("target_temperature")
-        if not isinstance(ready_at, datetime) or target is None or current_temp is None:
-            skipped += 1
-            continue
-
-        if schedule.get("start_immediately"):
-            lead_minutes = 0
-            start_at = now
-            estimate_source = "calendar_change"
-        else:
-            lead_minutes, estimate_source = coordinator.estimate_minutes(
-                float(target),
-                current_temp=float(current_temp),
-                outdoor_temp=data.get("outdoor_temperature"),
-            )
-            start_at = ready_at - timedelta(minutes=lead_minutes)
-
-        schedule["proposed_start_at"] = start_at
-        schedule["proposed_lead_minutes"] = lead_minutes
-        schedule["estimate_source"] = estimate_source
-        schedule["last_calculated_at"] = now.isoformat()
-        schedule["dry_run"] = bool(dry_run)
-        affected += 1
-
-    if affected:
-        await entry_data["store"].async_save(
-            entry_data["serialize_schedules"](entry_data["schedules"])
-        )
-    return now, affected, skipped
+    room = entry_data["room"]
+    await room.evaluate(dispatch=False)
+    pending = sum(record["status"] == "waiting" for record in room.records.values())
+    if (coordinator.data or {}).get("current_temperature") is None:
+        return dt_util.utcnow(), 0, pending
+    return dt_util.utcnow(), pending, 0
 
 
 class RoomActionButton(ButtonEntity):
@@ -180,24 +146,8 @@ class CancelPlannedStartButton(RoomActionButton):
 
     async def async_press(self) -> None:
         """Cancel waiting starts without changing a currently running Tado setpoint."""
-        schedules = self._entry_data["schedules"]
-        pending = [
-            (schedule_id, schedule)
-            for schedule_id, schedule in schedules.items()
-            if schedule.get("status") in {"waiting", "dry_run"}
-        ]
-        for schedule_id, schedule in pending:
-            if schedule.get("schedule_source") in {"calendar", "calendar_change"}:
-                # Keep a tombstone so calendar polling does not recreate this start.
-                schedule["status"] = "cancelled"
-            else:
-                schedules.pop(schedule_id, None)
-        if pending:
-            await self._entry_data["store"].async_save(
-                self._entry_data["serialize_schedules"](schedules)
-            )
-        action = "cancelled" if pending else "nothing_to_cancel"
-        self._publish_action(action, dt_util.utcnow(), len(pending))
+        count = await self._entry_data["room"].cancel()
+        self._publish_action("cancelled" if count else "nothing_to_cancel", dt_util.utcnow(), count)
 
 
 class HistoryRetrainButton(ButtonEntity):
