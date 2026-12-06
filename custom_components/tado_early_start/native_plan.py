@@ -1,5 +1,7 @@
 """Normalize the documented Hijack weekly-plan calendar attributes."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta, timezone
 
@@ -50,7 +52,8 @@ def expand_plan(attributes, now, tz):
             end = _minute_of_day(raw_block.get("end"))
             target = raw_block.get("temperature")
             if (
-                start is None or end is None or start >= end
+                start is None or end is None
+                or (start >= end and not (start > 0 and end == 0))
                 or (raw_block.get("power") != "OFF"
                     and (type(target) not in (int, float) or not 0 <= target <= 40))
                 or (raw_block.get("power") == "OFF" and target is not None)
@@ -58,6 +61,11 @@ def expand_plan(attributes, now, tz):
                 raise ValueError("Invalid block boundaries or temperature")
             blocks.append((start, end, target))
         blocks.sort(key=lambda block: block[0])
+        # Hijack emits the end of the final daily block as 00:00. In this
+        # position it means midnight at the end of the day (24:00), not the
+        # start of the same day. Keep 00:00 valid everywhere else.
+        if blocks[-1][1] == 0 and blocks[-1][0] > 0:
+            blocks[-1] = (blocks[-1][0], 1440, blocks[-1][2])
         if blocks[0][0] != 0 or blocks[-1][1] != 1440 or any(
             prev[1] != curr[0] for prev, curr in zip(blocks, blocks[1:])
         ):
