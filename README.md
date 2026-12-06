@@ -20,22 +20,18 @@ integration's configuration flow in your own Home Assistant instance.
 
 Requires Home Assistant 2026.8 or newer for the supported Hijack setup.
 
-Existing entries start in observation mode after upgrade. In **Options**, choose
-independent Home permission (**on** permits heating), a vacation/block signal
-(**on** blocks heating), and explicitly enable automatic timed heating. Use a
-Tado Hijack heating entity in full cloud mode with local proxying disabled. Keep
-Hijack polling and diagnostics available. Automatic heating requires exactly
-one enabled Hijack home and an unambiguous climate entity name. Hijack's
-existing action can otherwise fall back to a similarly named room.
-Calendar-based actions require a matching, fresh native Hijack week plan. Manual schedules may run without one.
+Enable automatic heating per room in **Options**. Early Start detects tado
+Home/Away through Hijack. If those signals are unavailable, select one fallback
+presence entity. A vacation block is optional. Automatic heating requires one
+enabled Hijack home with unambiguous climate entity names. Calendar starts
+require a matching fresh native weekly plan. Manual schedules can work without one.
 
-Early Start requests a Tado timer for at most 15 minutes before the deadline.
-The estimate can suggest a longer warm-up. Pause and Cancel stop future
-requests. Hijack can still deliver a request it previously accepted, including
-after reconnecting. Early Start never resets another override. If delivery is
-uncertain, pause the room, check tado's schedule and the pending Hijack command
-outside Early Start, then use **Acknowledge checked tado timer** before resuming.
-Dry run only calculates proposals.
+The learned estimate and configured maximum determine when heating starts.
+Early Start requests a relative tado timer. On Away during the planned warm-up,
+Early Start requests the regular schedule immediately by default. Choose **Let
+the timer finish** to keep the timer instead. Early Start does not track who
+set the override. Hijack may deliver an accepted command after reconnecting.
+Pause and Cancel stop future requests, and Dry run only calculates proposals.
 
 ## Install through HACS
 
@@ -53,11 +49,10 @@ existing entries. Early Start retains future manual schedules, configuration,
 entity IDs, cancellation records, and the original stores. The new model uses a
 separate store and may use a fallback while gathering verifiable observations.
 
-If an earlier version started a warm-up, check the zone in tado and return it to
-its schedule as needed. Pause Early Start before acknowledging its uncertain
-state. Before downgrading, pause automatic heating, check each tado timer and
-any pending Hijack request, and review the old version's stored schedules before
-reactivating it.
+Previous training samples are left in their original store. v0.3.0 learns
+from scratch. Recorder import is available on request if enabled in Options.
+Before downgrading, pause automatic heating and review tado and the old
+version's stored schedules before reactivation.
 
 ## Manual install and configure
 

@@ -3,7 +3,6 @@
 import asyncio
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
-from uuid import uuid4
 
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.const import UnitOfTemperature
@@ -92,7 +91,6 @@ class Room:
         self.adapter = HijackRoom(hass, coordinator.climate_entity)
         self.storage_failed = False
         self.started = dt_util.utcnow()
-        self.native_plan = []
         self.native_stamp = None
         self.native_calendar_id = None
         self.native_rises = set()
@@ -186,14 +184,26 @@ class Room:
             return False
         return state.domain == "input_boolean" or reported(state, now, 15, self.started) is not None
 
+    def _presence(self, evidence, now):
+        if evidence.home is not None:
+            return evidence.home
+        entity_id = self.option("presence_entity")
+        state = self.hass.states.get(entity_id) if entity_id else None
+        if not state or state.attributes.get("restored"):
+            return None
+        if state.domain != "input_boolean" and not reported(state, now, 15, self.started):
+            return None
+        if state.domain == "person" and state.state not in ("unknown", "unavailable"):
+            return state.state == "home"
+        return {"on": True, "off": False, "home": True, "not_home": False}.get(state.state)
+
     def _allowed(self, evidence, now):
         return (
             self._active() and not self.closed and not self.storage_failed
             and not self.state.get("paused") and not self.option(CONF_DRY_RUN, False)
-            and not self.state.get("legacy_unverified") and not self._clock_behind(now)
-            and self._signal("home_permission_entity", "on", now)
-            and self._signal("operator_gate_entity", "off", now)
-            and evidence.supported and evidence.route_ready and evidence.home
+            and not self._clock_behind(now)
+            and (not self.option("operator_gate_entity") or self._signal("operator_gate_entity", "off", now))
+            and evidence.supported and evidence.route_ready and self._presence(evidence, now) is True
             and not evidence.held and evidence.quota
             and sum(
                 row["coordinator"].climate_entity == self.coordinator.climate_entity
@@ -239,11 +249,8 @@ class Room:
         if target is None or max(current, indoor) >= target - 0.05 or not self._calendar_ok(record, now):
             return None
         ready = record["ready_at"]
-        expiry = ready
-        if record["schedule_source"] == "manual" and fresh(self.native_stamp, now, 1440):
-            expiry = min((block.start for block in self.native_plan if now < block.start < ready), default=ready)
         lead, _ = self.coordinator.estimate_minutes(target, current_temp=indoor)
-        return ready - timedelta(minutes=min(15, lead)), expiry, target
+        return ready - timedelta(minutes=lead), ready, target
 
     async def evaluate(self, *, dispatch=True):
         async with self.lock:
@@ -256,39 +263,28 @@ class Room:
             sensor = reported(self.hass.states.get(self.coordinator.temperature_sensor), now, 10, self.started)
             indoor_valid = bool(sensor and number(indoor, -10, 50))
             evidence = self.adapter.evidence(now, self.started)
-            journal = self.state.get("journal")
-            if journal and journal.get("status") != "prepared" and not self.storage_failed:
-                timer = evidence.observed_timer
-                command_time = stamp(journal.get("command_at"))
-                target, current = self._target_for(evidence.zone_state, journal["target_c"])
-                expires_by = None
-                if command_time and type(journal.get("requested_minutes")) is int:
-                    expires_by = command_time + timedelta(minutes=journal["requested_minutes"], seconds=60)
-                ready = stamp(journal.get("ready_at"))
-                if (
-                    journal["status"] in ("submitted", "uncertain")
-                    and command_time and timer and evidence.zone_mode
-                    and evidence.zone_mode.last_updated >= command_time
-                    and evidence.zone_mode.state != "schedule"
-                    and target is not None and abs(current - target) <= 0.05 and now < timer
-                ):
-                    if expires_by and ready and timer <= min(expires_by, ready + timedelta(seconds=30)):
-                        journal["status"] = "timer_observed"
-                        journal["observed_expiry"] = timer.isoformat()
-                    else:
-                        journal["status"] = "late_timer_observed"
-                        journal["late_expiry"] = timer.isoformat()
-                    changed = True
-                elif journal["status"] == "submitted" and expires_by and now >= expires_by:
-                    journal["status"] = "uncertain"
-                    changed = True
-                expiry = stamp(journal.get("observed_expiry"))
-                if (
-                    expiry and now >= expiry and not evidence.held
-                    and evidence.zone_mode.last_updated >= expiry
-                ):
-                    self.state["journal"] = journal = None
-                    changed = True
+            warming_until = stamp(self.state.get("warming_until"))
+            presence = self._presence(evidence, now)
+            if warming_until and now >= warming_until:
+                self.state.pop("warming_until", None)
+                warming_until = None
+                changed = True
+            if (
+                warming_until and presence is False and self.option("away_action", "resume") == "resume"
+                and self._active() and evidence.route_ready and evidence.supported
+                and not self.option(CONF_DRY_RUN, False)
+            ):
+                self.state.pop("warming_until", None)
+                if not self.storage_failed:
+                    await self.save()
+                try:
+                    async with asyncio.timeout(15):
+                        await self.adapter.resume_schedule()
+                except Exception:
+                    self._publish("away_resume_failed", sensor)
+                else:
+                    self._publish("away_resumed", sensor)
+                return
             candidates = []
             manuals = []
             for key, record in list(self.records.items()):
@@ -310,7 +306,7 @@ class Room:
                 lead, estimate_source = self.coordinator.estimate_minutes(target, current_temp=indoor)
                 record.update(
                     proposed_start_at=ready - timedelta(minutes=lead),
-                    proposed_lead_minutes=lead, execution_lead_minutes=min(15, lead),
+                    proposed_lead_minutes=lead, execution_lead_minutes=lead,
                     estimate_source=estimate_source, dry_run=self.option(CONF_DRY_RUN, False),
                 )
                 if not (window := self._window(record, now, evidence, indoor)):
@@ -323,9 +319,9 @@ class Room:
                     candidates.append((not manual, ready, key))
             if changed and not self.storage_failed:
                 await self.save()
-            reason = self._reason(evidence, indoor_valid, journal, now)
+            reason = self._reason(evidence, indoor_valid, warming_until, now)
             if (
-                dispatch and candidates and not journal and self._allowed(evidence, now)
+                dispatch and candidates and not warming_until and self._allowed(evidence, now)
                 and (self.dispatch_task is None or self.dispatch_task.done())
             ):
                 key = select_opportunity(candidates, manuals, now)
@@ -334,13 +330,13 @@ class Room:
                 else:
                     self.dispatch_task = self.hass.async_create_task(self._dispatch(key, self.revision))
                     reason = "preparing_timer"
-            self._publish(reason, journal, sensor)
+            self._publish(reason, sensor)
 
     def _clock_behind(self, now):
         high_water = stamp(self.state.get("wall_high_water"))
         return high_water is not None and now + timedelta(seconds=30) < high_water
 
-    def _reason(self, evidence, indoor_valid, journal, now):
+    def _reason(self, evidence, indoor_valid, warming_until, now):
         if self.storage_failed:
             return "storage_unavailable"
         if self.state.get("paused"):
@@ -349,16 +345,17 @@ class Room:
             return "dry_run"
         if not self._active():
             return "observation"
-        if journal:
-            return journal["status"]
-        if self.state.get("legacy_unverified"):
-            return "legacy_override_unverified"
         if self._clock_behind(now):
             return "clock_behind"
-        if not self._signal("operator_gate_entity", "off", now):
+        if self.option("operator_gate_entity") and not self._signal("operator_gate_entity", "off", now):
             return "vacation_blocked"
-        if not evidence.home or not self._signal("home_permission_entity", "on", now):
+        presence = self._presence(evidence, now)
+        if presence is False:
+            return "away_timer_running" if warming_until else "away"
+        if presence is None:
             return "home_unconfirmed"
+        if warming_until:
+            return "warming"
         if not evidence.route_ready or not evidence.supported:
             return "unsupported_hijack_route"
         if not evidence.quota:
@@ -367,15 +364,13 @@ class Room:
             return "zone_not_on_schedule"
         return "waiting" if indoor_valid else "temperature_unavailable"
 
-    def _publish(self, reason, journal, sensor):
+    def _publish(self, reason, sensor):
         data = self.coordinator.data or {}
         diagnostics = {
             "control_reason": reason, "control_paused": self.state.get("paused", False),
             "operator_gate_state": self.permission(),
             "temperature_observed_at": sensor.last_reported.isoformat() if sensor else None,
-            "timer_observed_expiry": (journal.get("observed_expiry") or journal.get("late_expiry")) if journal else None,
-            "timer_requested_at": journal.get("command_at") if journal else None,
-            "timer_requested_minutes": journal.get("requested_minutes") if journal else None,
+            "warming_until": self.state.get("warming_until"),
         }
         self.coordinator.async_set_updated_data({**data, **diagnostics})
 
@@ -398,55 +393,29 @@ class Room:
     async def _dispatch(self, key, revision):
         async with self.lock:
             record = self.records.get(key)
-            if self.state.get("journal") or not record or record["status"] != "waiting":
+            if self.state.get("warming_until") or not record or record["status"] != "waiting":
                 return
             preflight = self._preflight(record, revision)
             if not preflight:
                 return
             now, duration, target = preflight
-            journal = {
-                "request_id": str(uuid4()), "schedule_id": key,
-                "status": "prepared", "command_at": now.isoformat(),
-                "target_c": target, "requested_minutes": duration,
-                "ready_at": record["ready_at"].isoformat(),
-            }
             record["status"] = "sent"
-            self.state["journal"] = journal
+            self.state["warming_until"] = (now + timedelta(minutes=duration)).isoformat()
             await self.save()
             preflight = self._preflight(record, revision)
             if not preflight or preflight[2] != target:
-                self.state["journal"] = None
+                self.state.pop("warming_until", None)
                 record["status"] = "skipped"
                 await self.save()
                 return
-            command_time, duration, target = preflight
-        try:
-            async with asyncio.timeout(15):
-                await self.adapter.timed_heat(target, duration)
-        except Exception:
-            outcome = "uncertain"
-        else:
-            outcome = "submitted"
-        async with self.lock:
-            journal["status"] = outcome
-            journal["command_at"] = command_time.isoformat()
-            journal["requested_minutes"] = duration
-            await self.save()
-            self._publish(outcome, journal, None)
-
-    async def acknowledge(self):
-        async with self.lock:
-            self._require_storage()
-            if not self.state.get("paused"):
-                raise HomeAssistantError("Pause Early Start before acknowledging a pending command")
-            if self.dispatch_task and not self.dispatch_task.done():
-                raise HomeAssistantError("Wait until the current Home Assistant service call returns")
-            evidence = self.adapter.evidence(dt_util.utcnow(), self.started)
-            if evidence.held:
-                raise HomeAssistantError("Confirm the room is back on its tado schedule first")
-            self.state["journal"] = None
-            self.state["legacy_unverified"] = False
-            await self.save()
+            _, duration, target = preflight
+            try:
+                async with asyncio.timeout(15):
+                    await self.adapter.timed_heat(target, duration)
+            except Exception:
+                self._publish("timer_request_failed", None)
+            else:
+                self._publish("warming", None)
 
     def observe_training(self, collector):
         now = dt_util.utcnow()
@@ -466,26 +435,16 @@ class Room:
             collector.reset()
             return None, None
         evidence = self.adapter.evidence(now, self.started)
-        if evidence.supported and not evidence.home:
+        if self._presence(evidence, now) is False:
             collector.reset()
             return None, None
-        journal = self.state.get("journal")
-        scope = "schedule"
+        until = stamp(self.state.get("warming_until"))
+        warming = until is not None and at <= until and evidence.observed_timer is not None
+        if not warming and (climate.state != "auto" or (evidence.supported and evidence.held)):
+            collector.reset()
+            return None, None
+        scope = until.isoformat() if warming else "schedule"
         target = data.get("target_temperature")
-        if journal:
-            expiry = stamp(journal.get("observed_expiry"))
-            ready = stamp(journal.get("ready_at"))
-            if (
-                journal["status"] != "timer_observed" or not expiry or not ready or at > min(ready, expiry)
-                or not evidence.observed_timer or abs((expiry - evidence.observed_timer).total_seconds()) > 60
-                or not number(target, journal["target_c"] - 0.05, journal["target_c"] + 0.05)
-            ):
-                collector.reset()
-                return None, None
-            scope = journal["request_id"]
-        elif climate.state != "auto" or (evidence.supported and evidence.held):
-            collector.reset()
-            return None, None
         if scope != self.training_scope:
             collector.reset()
             self.training_scope = scope

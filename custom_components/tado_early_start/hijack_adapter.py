@@ -67,7 +67,7 @@ def hijack_room_entities(hass, entity_id, domain, key):
 @dataclass(frozen=True)
 class Evidence:
     supported: bool
-    home: bool
+    home: bool | None
     zone_state: object | None
     zone_mode: object | None
     held: bool
@@ -139,22 +139,36 @@ class HijackRoom:
         ]
         return aliases == [self.entity_id]
 
+    def presence_entities(self):
+        room = self.registry_entry
+        if not room:
+            return []
+        rows = self._home_signals(room)
+        return [row.entity_id for row in rows if (
+            row.domain == "binary_sensor" and row.unique_id.endswith("_presence_state")
+            or row.domain == "select" and row.unique_id.endswith("_presence_mode")
+        )]
+
+    def tado_presence(self, now, boot=None):
+        room = self.registry_entry
+        if not room:
+            return None
+        rows = self._home_signals(room)
+        mode = reported(self._get(rows, "select", "presence_mode"), now, 15, boot)
+        if mode and mode.state in ("HOME", "AWAY"):
+            return mode.state == "HOME"
+        state = reported(self._get(rows, "binary_sensor", "presence_state"), now, 15, boot)
+        if state and state.state in ("on", "off"):
+            return state.state == "on"
+        return None
+
     def evidence(self, now, boot):
         room = self.registry_entry
         if not room:
-            return Evidence(False, False, None, None, True, False, None, False)
+            return Evidence(False, None, None, None, True, False, None, False)
         rows = self._home_signals(room)
-        presence = reported(self._get(rows, "binary_sensor", "presence_state"), now, 15, boot)
-        mode = reported(self._get(rows, "select", "presence_mode"), now, 15, boot)
-        # This is corroboration only. Hijack can default its binary sensor to Home.
-        home = bool(presence and presence.state == "on" and mode and mode.state in ("HOME", "AUTO"))
-        cloud = reported(self._get(rows, "binary_sensor", "full_cloud_mode"), now, 10, boot)
-        local_proxy = reported(self._get(rows, "binary_sensor", "proxy_local_entities"), now, 10, boot)
-        polling = reported(self._get(rows, "switch", "polling_active"), now, 10, boot)
-        proxy = self._get(rows, "sensor", "proxy_url")
-        route = bool(cloud and cloud.state == "on" and local_proxy and local_proxy.state == "off"
-                     and polling and polling.state == "on" and proxy is not None
-                     and proxy.state == "unknown" and self._routing_unambiguous(room))
+        home = self.tado_presence(now, boot)
+        route = self._routing_unambiguous(room)
         zone_state = reported(self.hass.states.get(self.entity_id), now, 10, boot)
         zones = hijack_room_entities(self.hass, self.entity_id, "sensor", "mode")
         zone = reported(self.hass.states.get(zones[0].entity_id) if zones else None, now, 10, boot)
@@ -168,7 +182,7 @@ class HijackRoom:
         if zone and zone.attributes.get("override_termination") == "TIMER":
             timer = stamp(zone.attributes.get("override_expires_at"))
             seconds = zone.attributes.get("remaining_time_in_seconds")
-            if timer is None and type(seconds) is int and 0 < seconds <= 900:
+            if timer is None and type(seconds) is int and seconds > 0:
                 timer = zone.last_updated + timedelta(seconds=seconds)
         return Evidence(
             self.hass.services.has_service(DOMAIN, "set_mode"), home, zone_state, zone, held,
@@ -176,13 +190,23 @@ class HijackRoom:
         )
 
     async def timed_heat(self, target_c, duration):
-        if not number(target_c, 5, 30) or type(duration) is not int or not 1 <= duration <= 15:
+        if not number(target_c, 5, 30) or type(duration) is not int or not 1 <= duration <= 1440:
             raise ValueError("Invalid timed heating request")
         # A nonzero integer duration takes precedence over the public overlay selector.
         await self.hass.services.async_call(
             DOMAIN, "set_mode", {
                 "entity_id": self.entity_id, "hvac_mode": "heat", "overlay": "manual",
                 "temperature": target_c, "duration": duration, "refresh_after": False,
+            },
+            blocking=True,
+        )
+
+    async def resume_schedule(self):
+        """Use Hijack's existing single-zone return to schedule action."""
+        await self.hass.services.async_call(
+            DOMAIN, "set_mode", {
+                "entity_id": self.entity_id, "hvac_mode": "auto",
+                "overlay": "manual", "refresh_after": False,
             },
             blocking=True,
         )

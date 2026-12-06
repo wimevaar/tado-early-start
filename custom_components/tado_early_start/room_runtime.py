@@ -6,7 +6,7 @@ from datetime import timedelta
 def timer_minutes(now, expires):
     """Leave a 30-second allowance before the desired tado handoff."""
     remaining = (expires - now - timedelta(seconds=30)).total_seconds()
-    return max(0, min(15, int(remaining // 60)))
+    return max(0, int(remaining // 60))
 
 
 def select_opportunity(candidates, manual_windows, now):

@@ -43,10 +43,10 @@ class ControlStatusSensor(CoordinatorEntity[EarlyStartCoordinator], SensorEntity
     _attr_translation_key = "control_status"
     _attr_options = [
         "observation", "paused", "dry_run", "vacation_blocked", "home_unconfirmed",
-        "storage_unavailable", "clock_behind", "legacy_override_unverified", "unsupported_hijack_route",
+        "storage_unavailable", "clock_behind", "unsupported_hijack_route",
         "quota_unavailable", "zone_not_on_schedule", "temperature_unavailable", "waiting",
-        "manual_conflict", "preparing_timer", "prepared", "submitted", "uncertain", "timer_observed",
-        "late_timer_observed",
+        "manual_conflict", "preparing_timer", "warming", "timer_request_failed",
+        "away", "away_timer_running", "away_resumed", "away_resume_failed",
     ]
 
     def __init__(self, coordinator, entry):
@@ -66,8 +66,7 @@ class ControlStatusSensor(CoordinatorEntity[EarlyStartCoordinator], SensorEntity
         data = self.coordinator.data or {}
         return {
             key: data.get(key) for key in (
-                "temperature_observed_at", "operator_gate_state", "timer_requested_at",
-                "timer_requested_minutes", "timer_observed_expiry",
+                "temperature_observed_at", "operator_gate_state", "warming_until",
             )
         }
 
@@ -446,8 +445,6 @@ class NextStartProposalSensor(CoordinatorEntity[EarlyStartCoordinator], SensorEn
             "control_reason": data.get("control_reason"),
             "paused": data.get("control_paused", False),
             "operator_gate_state": data.get("operator_gate_state"),
-            "timer_observed_expiry": data.get("timer_observed_expiry"),
-            "timer_requested_at": data.get("timer_requested_at"),
             "temperature_observed_at": data.get("temperature_observed_at"),
             "last_manual_action": data.get("last_manual_action"),
             "last_manual_action_at": data.get("last_manual_action_at"),

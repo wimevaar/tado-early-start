@@ -30,6 +30,18 @@ from .const import (
 )
 
 
+def _presence_selector():
+    return selector.EntitySelector(
+        selector.EntitySelectorConfig(domain=["binary_sensor", "input_boolean", "switch", "person", "device_tracker"])
+    )
+
+
+def _away_selector():
+    return selector.SelectSelector(selector.SelectSelectorConfig(
+        options=["resume", "let_timer_finish"], translation_key="away_action",
+    ))
+
+
 class TadoEarlyStartConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     """Add one room to early-start management."""
 
@@ -77,6 +89,8 @@ class TadoEarlyStartConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 vol.Required(CONF_TEMPERATURE_SENSOR): selector.EntitySelector(
                     selector.EntitySelectorConfig(domain="sensor", device_class="temperature")
                 ),
+                vol.Optional("presence_entity"): _presence_selector(),
+                vol.Optional("away_action", default="resume"): _away_selector(),
                 vol.Optional(CONF_CALENDAR_ENTITY): selector.EntitySelector(
                     selector.EntitySelectorConfig(domain="calendar")
                 ),
@@ -97,7 +111,7 @@ class TadoEarlyStartConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 vol.Optional(CONF_OUTDOOR_TEMPERATURE_SENSOR): selector.EntitySelector(
                     selector.EntitySelectorConfig(domain=["sensor", "weather"])
                 ),
-                vol.Required(CONF_HISTORY_TRAINING_ENABLED, default=True): selector.BooleanSelector(),
+                vol.Required(CONF_HISTORY_TRAINING_ENABLED, default=False): selector.BooleanSelector(),
                 vol.Required(CONF_HISTORY_DAYS, default=DEFAULT_HISTORY_DAYS): vol.All(
                     vol.Coerce(int), vol.Range(min=1, max=90)
                 ),
@@ -124,18 +138,14 @@ class TadoEarlyStartOptionsFlow(config_entries.OptionsFlow):
                 climate = existing.entity_id if existing else self.config_entry.data[CONF_CLIMATE_ENTITY]
                 hijack = HijackRoom(self.hass, climate)
                 entry = hijack.registry_entry
-                gates = [self.hass.states.get(user_input.get(key, "")) for key in ("home_permission_entity", "operator_gate_entity")]
                 if not entry or not self.hass.services.has_service("tado_hijack", "set_mode"):
                     errors["base"] = "missing_hijack"
-                elif len({gate.entity_id for gate in gates if gate}) != 2 or any(
-                    gate is None or gate.state not in ("on", "off") for gate in gates
-                ):
-                    errors["base"] = "missing_gates"
                 else:
                     user_input["confirmed_climate_id"] = entry.id
             if not errors:
                 for key in (CONF_CALENDAR_ENTITY, CONF_CALENDAR_REFRESH_BUTTON,
-                            CONF_AUXILIARY_HEATING_ENTITY, CONF_OUTDOOR_TEMPERATURE_SENSOR):
+                            CONF_AUXILIARY_HEATING_ENTITY, CONF_OUTDOOR_TEMPERATURE_SENSOR,
+                            "presence_entity", "operator_gate_entity"):
                     user_input.setdefault(key, None)
                 return self.async_create_entry(title="", data=user_input)
         schema = vol.Schema(
@@ -144,8 +154,8 @@ class TadoEarlyStartOptionsFlow(config_entries.OptionsFlow):
                     selector.BooleanSelector(),
                 vol.Optional("active_control", default=self.config_entry.options.get("active_control", False)):
                     selector.BooleanSelector(),
-                vol.Optional("home_permission_entity"):
-                    selector.EntitySelector(selector.EntitySelectorConfig(domain=["binary_sensor", "input_boolean", "switch"])),
+                vol.Optional("presence_entity"): _presence_selector(),
+                vol.Optional("away_action", default=self.config_entry.options.get("away_action", self.config_entry.data.get("away_action", "resume"))): _away_selector(),
                 vol.Optional("operator_gate_entity"):
                     selector.EntitySelector(selector.EntitySelectorConfig(domain=["binary_sensor", "input_boolean", "switch"])),
                 vol.Required(
@@ -160,7 +170,7 @@ class TadoEarlyStartOptionsFlow(config_entries.OptionsFlow):
                     default=self.config_entry.options.get(
                         CONF_MAX_LEAD_MINUTES, DEFAULT_MAX_LEAD_MINUTES
                     ),
-                ): vol.All(vol.Coerce(int), vol.Range(min=15, max=360)),
+                ): vol.All(vol.Coerce(int), vol.Range(min=1, max=360)),
                 vol.Optional(CONF_CALENDAR_ENTITY):
                     selector.EntitySelector(selector.EntitySelectorConfig(domain="calendar")),
                 vol.Optional(CONF_CALENDAR_REFRESH_BUTTON):
@@ -193,7 +203,7 @@ class TadoEarlyStartOptionsFlow(config_entries.OptionsFlow):
                     CONF_HISTORY_TRAINING_ENABLED,
                     default=self.config_entry.options.get(
                         CONF_HISTORY_TRAINING_ENABLED,
-                        self.config_entry.data.get(CONF_HISTORY_TRAINING_ENABLED, True),
+                        self.config_entry.data.get(CONF_HISTORY_TRAINING_ENABLED, False),
                     ),
                 ): selector.BooleanSelector(),
                 vol.Required(

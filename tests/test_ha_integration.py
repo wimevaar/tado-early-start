@@ -86,7 +86,6 @@ class TestRoomIntegration(unittest.IsolatedAsyncioTestCase):
         self.entry = SimpleNamespace(options={
             "active_control": True, "confirmed_climate_id": climate.id,
             "operator_gate_entity": "input_boolean.vacation",
-            "home_permission_entity": "input_boolean.home_permission",
         }, data={})
         self.store = MemoryStore()
         self.room = Room(self.hass, self.entry, self.coordinator, self.store, {}, {})
@@ -142,15 +141,13 @@ class TestRoomIntegration(unittest.IsolatedAsyncioTestCase):
             "entity_id": "climate.kitchen", "temperature": 21.0, "hvac_mode": "heat",
             "duration": 4, "overlay": "manual", "refresh_after": False,
         })
-        self.assertEqual(self.store.records[-2]["journal"]["status"], "prepared")
-        self.assertEqual(self.room.state["journal"]["status"], "submitted")
+        self.assertIn("warming_until", self.store.records[-1])
         await self.room.evaluate()
         self.assertEqual(len(self.calls), 1)
 
     async def test_away_vacation_and_manual_override_veto(self):
         await self._schedule()
         for entity, state, reset in (
-            ("input_boolean.home_permission", "off", "on"),
             ("input_boolean.vacation", "on", "off"),
             ("select.presence_mode", "AWAY", "AUTO"),
             ("sensor.zone_mode", "manual", "schedule"),
@@ -175,17 +172,23 @@ class TestRoomIntegration(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.calls)
         self.assertTrue(self.room.state["paused"])
 
-    async def test_legacy_running_does_not_authorize_new_writes(self):
-        _, block = load_records(
-            {"legacy": {"status": "running", "target_temperature": 21,
-                        "ready_at": self.target.isoformat()}},
-            dt_util.utcnow(), "climate.kitchen", legacy_store=True,
-        )
-        self.room.state["legacy_unverified"] = block
+    async def test_long_model_lead_drives_timer(self):
+        self.target = dt_util.utcnow() + timedelta(minutes=27)
         await self._schedule()
         await self.room.evaluate()
-        self.assertTrue(block)
-        self.assertFalse(self.calls)
+        await self.room.dispatch_task
+        self.assertEqual(self.calls[0]["duration"], 26)
+
+    async def test_tado_leads_and_fallback_is_optional(self):
+        self.entry.options["presence_entity"] = "input_boolean.home_permission"
+        self.hass.states.async_set("input_boolean.home_permission", "off")
+        await self._schedule()
+        await self.room.evaluate()
+        await self.room.dispatch_task
+        self.assertEqual(len(self.calls), 1)
+        self.hass.states.async_set("binary_sensor.presence_state", "unavailable")
+        await self.room.evaluate(dispatch=False)
+        self.assertEqual(self.calls[-1]["hvac_mode"], "auto")
 
     async def test_unconfirmed_submission_blocks_new_opportunities_after_restart(self):
         await self._schedule()
@@ -243,19 +246,28 @@ class TestRoomIntegration(unittest.IsolatedAsyncioTestCase):
             if inspect.isawaitable(result):
                 await result
 
-    async def test_observed_late_timer_stays_blocked_for_operator(self):
+    async def test_away_resumes_once_without_target_or_duration(self):
         await self._schedule()
         await self.room.evaluate()
         await self.room.dispatch_task
-        climate = self.hass.states.get("climate.kitchen")
-        self.hass.states.async_set(climate.entity_id, "heat", dict(climate.attributes) | {"temperature": 21})
-        expiry = dt_util.utcnow() + timedelta(minutes=16)
-        self.hass.states.async_set("sensor.zone_mode", "manual", {
-            "override_termination": "TIMER", "override_expires_at": expiry.isoformat(),
-        })
+        self.hass.states.async_set("binary_sensor.presence_state", "off")
+        await self.room.evaluate(dispatch=False)
+        await self.room.evaluate(dispatch=False)
+        self.assertEqual(self.calls[1:], [{
+            "entity_id": "climate.kitchen", "hvac_mode": "auto",
+            "overlay": "manual", "refresh_after": False,
+        }])
+        self.assertNotIn("warming_until", self.room.state)
+
+    async def test_away_can_leave_timer_running(self):
+        self.entry.options["away_action"] = "let_timer_finish"
+        await self._schedule()
         await self.room.evaluate()
-        self.assertEqual(self.room.state["journal"]["status"], "late_timer_observed")
+        await self.room.dispatch_task
+        self.hass.states.async_set("select.presence_mode", "AWAY")
+        await self.room.evaluate(dispatch=False)
         self.assertEqual(len(self.calls), 1)
+        self.assertIn("warming_until", self.room.state)
 
     async def test_other_hijack_home_and_registry_alias_block_dispatch(self):
         await self._schedule()
@@ -309,7 +321,7 @@ class TestRoomIntegration(unittest.IsolatedAsyncioTestCase):
         await self._schedule()
         await self.room.evaluate()
         await self.room.dispatch_task
-        self.assertEqual(self.room.state["journal"]["status"], "uncertain")
+        self.assertEqual(self.coordinator.data["control_reason"], "timer_request_failed")
         await self.room.schedule(self.target + timedelta(minutes=1), 22)
         await self.room.evaluate()
         self.assertEqual(len(self.calls), 1)

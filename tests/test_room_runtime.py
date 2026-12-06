@@ -15,7 +15,7 @@ NOW = datetime(2026, 12, 6, 12, tzinfo=timezone.utc)
 
 class TestRoomEvaluation(unittest.TestCase):
     def test_timer_is_bounded_and_rounds_down(self):
-        for seconds, minutes in [(-1, 0), (0, 0), (89, 0), (90, 1), (119, 1), (1200, 15)]:
+        for seconds, minutes in [(-1, 0), (0, 0), (89, 0), (90, 1), (119, 1), (1200, 19), (21600, 359)]:
             with self.subTest(seconds=seconds):
                 self.assertEqual(MODULE.timer_minutes(NOW, NOW + timedelta(seconds=seconds)), minutes)
 

@@ -107,7 +107,6 @@ async def _update(hass, entry_data, entity_id, force_refresh):
     async with room.lock:
         if room.closed:
             return
-        room.native_plan = native or []
         room.native_calendar_id = native_id
         room.native_rises = (
             {(block.start, block.temperature) for block in rises(native or [], now)}

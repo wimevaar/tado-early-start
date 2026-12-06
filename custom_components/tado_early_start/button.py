@@ -28,7 +28,6 @@ async def async_setup_entry(
             SynchronizeCalendarButton(hass, entry, entry_data),
             CancelPlannedStartButton(entry, entry_data),
             HistoryRetrainButton(entry, entry_data),
-            AcknowledgeTimerButton(entry, entry_data),
         ]
     )
 
@@ -151,22 +150,6 @@ class CancelPlannedStartButton(RoomActionButton):
         self._publish_action("cancelled" if count else "nothing_to_cancel", dt_util.utcnow(), count)
 
 
-class AcknowledgeTimerButton(RoomActionButton):
-    """Clear uncertainty after an operator has inspected the tado zone."""
-
-    entity_description = ButtonEntityDescription(
-        key="acknowledge_timer", translation_key="acknowledge_timer",
-        icon="mdi:check-decagram-outline", entity_category=EntityCategory.CONFIG,
-    )
-
-    def __init__(self, entry, entry_data):
-        super().__init__(entry, entry_data, "acknowledge_timer")
-
-    async def async_press(self):
-        await self._entry_data["room"].acknowledge()
-        self._publish_action("timer_acknowledged", dt_util.utcnow(), 0)
-
-
 class HistoryRetrainButton(ButtonEntity):
     """Re-read Recorder data and replace imported heating-rate measurements."""
 
@@ -194,7 +177,7 @@ class HistoryRetrainButton(ButtonEntity):
         """Start a historical import using the configured Recorder window."""
         enabled = self._entry.options.get(
             CONF_HISTORY_TRAINING_ENABLED,
-            self._entry.data.get(CONF_HISTORY_TRAINING_ENABLED, True),
+            self._entry.data.get(CONF_HISTORY_TRAINING_ENABLED, False),
         )
         coordinator = self._entry_data["coordinator"]
         if not enabled:

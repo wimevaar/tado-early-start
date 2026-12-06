@@ -13,9 +13,6 @@
       },
       "history_retrain": {
         "name": "Opnieuw trainen uit historie"
-      },
-      "acknowledge_timer": {
-        "name": "Gecontroleerde tado-timer bevestigen"
       }
     },
     "sensor": {
@@ -31,7 +28,6 @@
           "vacation_blocked": "Vakantie of vrijgave onbekend",
           "home_unconfirmed": "Thuis niet bevestigd",
           "storage_unavailable": "Opslag niet beschikbaar",
-          "legacy_override_unverified": "Eerdere override controleren",
           "unsupported_hijack_route": "Hijack-cloudroute of actie niet beschikbaar",
           "quota_unavailable": "Tado API-budget niet beschikbaar",
           "zone_not_on_schedule": "Kamer niet bevestigd op programma",
@@ -39,12 +35,13 @@
           "waiting": "Wachten",
           "manual_conflict": "Handmatige planning heeft voorrang",
           "preparing_timer": "Timer voorbereiden",
-          "prepared": "Timer voorbereid",
-          "submitted": "Timer aangevraagd bij Hijack",
-          "uncertain": "Timerlevering onzeker",
-          "timer_observed": "Timer zichtbaar in tado-status",
-          "late_timer_observed": "Late timer zichtbaar; controleer tado",
-          "clock_behind": "Systeemklok teruggezet"
+          "clock_behind": "Systeemklok teruggezet",
+          "warming": "Opwarmen",
+          "timer_request_failed": "Timeraanvraag mislukt",
+          "away": "Afwezig",
+          "away_timer_running": "Afwezig, timer loopt door",
+          "away_resumed": "Afwezig, programma hervat",
+          "away_resume_failed": "Afwezig, programma-aanvraag mislukt"
         }
       }
     },
@@ -69,7 +66,9 @@
           "auxiliary_heating_entity": "Status van bijverwarming (optioneel)",
           "outdoor_temperature_sensor": "Bron voor buitentemperatuur (optioneel)",
           "history_training_enabled": "Historische trainingsgegevens importeren",
-          "history_days": "Maximale Recorder-terugkijkperiode (dagen)"
+          "history_days": "Maximale Recorder-terugkijkperiode (dagen)",
+          "presence_entity": "Alternatieve aanwezigheidsentiteit",
+          "away_action": "Bij vertrek tijdens opwarming"
         },
         "data_description": {
           "climate_entity": "Kies de Tado-klimaatentiteit voor deze ruimte. Die ontvangt de gewenste temperatuur wanneer een opwarmactie begint.",
@@ -81,7 +80,8 @@
           "auxiliary_heating_entity": "Kies een klimaat-, switch- of input_boolean-entiteit voor een andere verwarming in deze ruimte. Leren pauzeert zolang die actief is en hervat nadat die tien minuten uit is.",
           "outdoor_temperature_sensor": "Kies een temperatuursensor of weerentiteit van een willekeurige aanbieder, bijvoorbeeld Buienradar of yr.no. Bij weerentiteiten leest de integratie het standaardattribuut temperature. Laat leeg om zonder buitentemperatuur te trainen.",
           "history_training_enabled": "Leer van schone temperatuurstijgingen in de gekozen Recorder-periode, ook als de kamer de setpoint niet haalt. Zolang dit aanstaat kun je met Opnieuw trainen uit historie de periode opnieuw importeren. Zet dit uit om historische import over te slaan; live training blijft beschikbaar.",
-          "history_days": "Dit is de maximale terugkijkperiode, niet een verzoek om precies zoveel dagen aan data. Home Assistant gebruikt alleen Recorder-data die binnen deze periode werkelijk bewaard is. Zonder bruikbare historie worden geen historische trainingsvoorbeelden toegevoegd; live training kan later wel beginnen."
+          "history_days": "Dit is de maximale terugkijkperiode, niet een verzoek om precies zoveel dagen aan data. Home Assistant gebruikt alleen Recorder-data die binnen deze periode werkelijk bewaard is. Zonder bruikbare historie worden geen historische trainingsvoorbeelden toegevoegd; live training kan later wel beginnen.",
+          "presence_entity": "Gebruikt wanneer tado-aanwezigheid onbekend is. Home of aan betekent thuis."
         }
       }
     },
@@ -114,8 +114,9 @@
           "history_days": "Maximale Recorder-terugkijkperiode (dagen)",
           "operator_gate_entity": "Vakantie- of blokkeersignaal (aan blokkeert verwarming)",
           "active_control": "Automatische tijdelijke verwarming inschakelen",
-          "home_permission_entity": "Onafhankelijke thuistoestemming (aan betekent thuis)",
-          "enable_plan_refresh": "Planverversing toestaan"
+          "enable_plan_refresh": "Planverversing toestaan",
+          "presence_entity": "Alternatieve aanwezigheidsentiteit",
+          "away_action": "Bij vertrek tijdens opwarming"
         },
         "data_description": {
           "fallback_minutes_per_degree": "Wordt gebruikt totdat het model genoeg voorbeelden of een recente gemeten opwarmsnelheid heeft. Standaard 12 minuten per °C.",
@@ -128,13 +129,21 @@
           "outdoor_temperature_sensor": "Kies een temperatuursensor of weerentiteit van een willekeurige aanbieder, bijvoorbeeld Buienradar of yr.no. Bij weerentiteiten leest de integratie het standaardattribuut temperature. Laat leeg om zonder buitentemperatuur te trainen.",
           "history_training_enabled": "Leer van schone temperatuurstijgingen in de gekozen Recorder-periode, ook als de kamer de setpoint niet haalt. Zolang dit aanstaat kun je met Opnieuw trainen uit historie de periode opnieuw importeren. Zet dit uit om historische import over te slaan; live training blijft beschikbaar.",
           "history_days": "Maximale terugkijkperiode. Alleen Recorder-data die in deze periode werkelijk bewaard is, wordt geïmporteerd. Zonder bruikbare historie zijn er geen historische voorbeelden; live training kan later wel beginnen.",
-          "active_control": "Hijack kan een opdracht offline vasthouden. Pauze en annuleren trekken die opdracht niet in. Controleer het programma in tado vóór bevestiging van een onzekere timer."
+          "active_control": "Gebruikt de ingestelde maximale opwarmtijd en vertrekactie.",
+          "presence_entity": "Gebruikt wanneer tado-aanwezigheid onbekend is. Home of aan betekent thuis."
         }
       }
     },
     "error": {
-      "missing_hijack": "Selecteer een beschikbare Hijack-verwarmingsentiteit.",
-      "missing_gates": "Selecteer twee verschillende, beschikbare signalen voor thuis en vakantie."
+      "missing_hijack": "Selecteer een beschikbare Hijack-verwarmingsentiteit."
+    }
+  },
+  "selector": {
+    "away_action": {
+      "options": {
+        "resume": "Regulier tado-programma hervatten",
+        "let_timer_finish": "Timer laten aflopen"
+      }
     }
   }
 }

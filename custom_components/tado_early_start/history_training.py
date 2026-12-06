@@ -38,7 +38,6 @@ async def run_import(hass, data, days):
         "climate": coordinator.climate_entity, "indoor": coordinator.temperature_sensor,
         "outdoor": coordinator.outdoor_temperature_sensor, "aux": coordinator.auxiliary_heating_entity,
     }
-    ids["home"] = room.option("home_permission_entity")
     ids["vacation"] = room.option("operator_gate_entity")
     sources = {entity_id: kind for kind, entity_id in ids.items() if entity_id}
     end = dt_util.utcnow()
@@ -85,7 +84,7 @@ async def run_import(hass, data, days):
                         collector.reset()
                     if state.attributes.get("hvac_action") != "heating":
                         collector.reset()
-                if (kind == "home" and state.state != "on") or (kind == "vacation" and state.state != "off"):
+                if kind == "vacation" and state.state != "off":
                     collector.reset()
                 if kind != "indoor" or at < start:
                     continue
@@ -93,8 +92,7 @@ async def run_import(hass, data, days):
                 heating = bool(
                     climate and at - climate_at <= timedelta(minutes=10)
                     and climate.state == "auto"
-                    and all(not ids[name] or (name in last and last[name][1].state == value)
-                            for name, value in (("home", "on"), ("vacation", "off")))
+                    and (not ids["vacation"] or ("vacation" in last and last["vacation"][1].state == "off"))
                     and climate.attributes.get("hvac_action") == "heating"
                     and (not ids["aux"] or (auxiliary_since is not None and at - auxiliary_since >= timedelta(minutes=10)))
                 )
@@ -128,7 +126,7 @@ async def run_import(hass, data, days):
 
 
 def events_missing(seen, ids):
-    required = {"indoor", "climate"} | {key for key in ("aux", "home", "vacation") if ids[key]}
+    required = {"indoor", "climate"} | {key for key in ("aux", "vacation") if ids[key]}
     return bool(seen and required - seen)
 
 

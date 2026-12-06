@@ -23,7 +23,7 @@ from .const import (
 )
 from .coordinator import EarlyStartCoordinator
 from .hijack_adapter import number
-from .history_training import commit_training, start_history_import
+from .history_training import commit_training
 from .training_data import Collector
 from .room_control import Room, load_records, parse_ready
 
@@ -83,7 +83,7 @@ async def async_setup_entry(hass, entry):
     prefix = f"{DOMAIN}_{entry.entry_id}"
     store = Store(hass, 1, f"{prefix}_runtime")
     calendar_store = Store(hass, 1, f"{prefix}_calendar")
-    model_store = Store(hass, 1, f"{prefix}_model_v2")
+    model_store = Store(hass, 1, f"{prefix}_model_v3")
     model_data = await model_store.async_load() or {}
     calendar_data = await calendar_store.async_load() or {}
     coordinator = EarlyStartCoordinator(hass, entry)
@@ -95,7 +95,8 @@ async def async_setup_entry(hass, entry):
     for entity_id in (
         coordinator.climate_entity, coordinator.temperature_sensor,
         coordinator.outdoor_temperature_sensor, coordinator.auxiliary_heating_entity,
-        entry.options.get("home_permission_entity"), entry.options.get("operator_gate_entity"),
+        entry.options.get("presence_entity", entry.data.get("presence_entity")),
+        entry.options.get("operator_gate_entity"),
     ):
         source = registry.async_get(entity_id) if entity_id else None
         sources.append(source.id if source else entity_id)
@@ -110,22 +111,15 @@ async def async_setup_entry(hass, entry):
         saved = await store.async_load()
         if saved is None:
             legacy = await Store(hass, 1, f"{prefix}_schedules").async_load()
-            records, running = load_records(legacy if legacy is not None else {}, now, coordinator.climate_entity, legacy_store=True)
-            state = {"legacy_unverified": running, "paused": False, "schema": 1}
+            records, _ = load_records(legacy if legacy is not None else {}, now, coordinator.climate_entity, legacy_store=True)
+            state = {"paused": False, "schema": 1}
         else:
             if not isinstance(saved, dict) or saved.get("schema") != 1:
                 raise ValueError("Invalid runtime store")
             records, _ = load_records(saved["records"], now, coordinator.climate_entity)
             state = {key: value for key, value in saved.items() if key != "records"}
-            if (journal := state.get("journal")) is not None:
-                if not isinstance(journal, dict) or not isinstance(journal.get("request_id"), str):
-                    raise ValueError("Invalid dispatch journal")
-                if not number(journal.get("target_c"), 5, 30) or journal.get("status") not in (
-                    "prepared", "submitted", "uncertain", "timer_observed", "late_timer_observed"
-                ):
-                    raise ValueError("Invalid dispatch journal")
-                if journal.get("status") == "prepared":
-                    journal["status"] = "uncertain"
+            state.pop("journal", None)
+            state.pop("legacy_unverified", None)
     except (ValueError, KeyError, TypeError, HomeAssistantError):
         _LOGGER.exception("Invalid Early Start runtime data for %s", entry.title)
         storage_failed = True
@@ -176,6 +170,16 @@ async def async_setup_entry(hass, entry):
         entry_data["tasks"].add(task)
         task.add_done_callback(entry_data["tasks"].discard)
 
+    presence_entities = room.adapter.presence_entities()
+    if fallback := room.option("presence_entity"):
+        presence_entities.append(fallback)
+    if presence_entities:
+        async def presence_changed(_event):
+            await room.evaluate(dispatch=False)
+
+        entry.async_on_unload(async_track_state_change_event(
+            hass, list(set(presence_entities)), presence_changed
+        ))
     if calendar := entry_data["calendar_entity"]:
         entry.async_on_unload(async_track_state_change_event(hass, [calendar], queue_refresh))
     if coordinator.auxiliary_heating_entity:
@@ -194,12 +198,12 @@ async def async_setup_entry(hass, entry):
     await refresh_calendar()
     await room.evaluate()
     await hass.config_entries.async_forward_entry_setups(entry, _PLATFORMS)
-    if not room.option(CONF_HISTORY_TRAINING_ENABLED, True):
+    if not room.option(CONF_HISTORY_TRAINING_ENABLED, False):
         coordinator.set_history_progress("disabled", 0, message="Historical training is disabled.")
     elif int(dataset.get("history_training_version", 0)) >= HISTORY_TRAINING_VERSION:
         coordinator.set_history_progress("complete", 100, message="Historical training was already imported.")
     else:
-        start_history_import(hass, entry, entry_data)
+        coordinator.set_history_progress("not_started", 0, message="Recorder import is available on request.")
     return True
 
 
