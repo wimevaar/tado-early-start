@@ -1,13 +1,16 @@
+[![HACS Custom](https://img.shields.io/badge/HACS-Custom-orange.svg)](#install-through-hacs)
+[![License: Unlicense](https://img.shields.io/badge/License-Unlicense-blue.svg)](LICENSE)
+
+
 # tado Early Start
 
 A Home Assistant custom integration that estimates how long a tado X room needs
 to reach a temperature, then sends the setpoint early enough for the room to be
 near that temperature at a chosen time.
 
-[![HACS Custom](https://img.shields.io/badge/HACS-Custom-orange.svg)](#install-through-hacs)
+
 [![Open this repository in Home Assistant](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=wimevaar&repository=tado-early-start&category=integration)
 [![Set up tado Early Start in Home Assistant](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=tado_early_start)
-[![License: Unlicense](https://img.shields.io/badge/License-Unlicense-blue.svg)](LICENSE)
 
 Use the repository button to add or open this integration in HACS or the Home
 Assistant Marketplace. After installing it, use the setup button to open the
