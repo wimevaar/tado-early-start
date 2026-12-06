@@ -145,7 +145,10 @@ duration samples for the regression model. The selected number of days is a
 maximum lookback window: only data Recorder actually retained within that
 period can be used. The room device's **Retrain from history** button repeats
 the import for that window. History removed by Recorder's retention policy is
-unavailable.
+unavailable. Temperature-rate samples compare readings over a 20–60 minute
+window, rather than relying on one small sensor update, and are limited to one
+sample every 15 minutes. This accommodates sensors that report temperature in
+small, frequent increments.
 
 After eight valid warm-up observations, it fits a small ridge regression in
 plain Python. The base model predicts duration from the indoor-to-target gap.
