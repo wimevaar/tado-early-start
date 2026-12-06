@@ -16,10 +16,12 @@ from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import TemperatureConverter
 
 from .const import (
-    CALENDAR_REFRESH_INTERVAL,
     CONF_CALENDAR_ENTITY,
     CONF_CALENDAR_REFRESH_BUTTON,
+    CONF_CALENDAR_REFRESH_INTERVAL_MINUTES,
     CONF_DRY_RUN,
+    DEFAULT_CALENDAR_REFRESH_INTERVAL_MINUTES,
+    MIN_CALENDAR_REFRESH_INTERVAL_MINUTES,
 )
 from .coordinator import EarlyStartCoordinator
 
@@ -52,7 +54,7 @@ async def async_update_calendar(hass: HomeAssistant, entry: ConfigEntry, entry_d
 async def async_refresh_plan_if_due(
     hass: HomeAssistant, entry: ConfigEntry, store: Store
 ) -> None:
-    """Press the selected room's Tado Hijack fetch button at most once per day."""
+    """Press the selected room's Tado Hijack fetch button when due."""
     button_entity = entry.options.get(
         CONF_CALENDAR_REFRESH_BUTTON, entry.data.get(CONF_CALENDAR_REFRESH_BUTTON)
     )
@@ -63,11 +65,23 @@ async def async_refresh_plan_if_due(
     last_refresh = dt_util.parse_datetime(saved.get("last_refresh", ""))
     now = dt_util.utcnow()
     calendar_entity = configured_calendar(entry)
+    refresh_interval = max(
+        MIN_CALENDAR_REFRESH_INTERVAL_MINUTES,
+        int(
+            entry.options.get(
+                CONF_CALENDAR_REFRESH_INTERVAL_MINUTES,
+                entry.data.get(
+                    CONF_CALENDAR_REFRESH_INTERVAL_MINUTES,
+                    DEFAULT_CALENDAR_REFRESH_INTERVAL_MINUTES,
+                ),
+            )
+        ),
+    )
     if (
         last_refresh is not None
         and saved.get("button_entity") == button_entity
         and saved.get("calendar_entity") == calendar_entity
-        and now - last_refresh < timedelta(seconds=CALENDAR_REFRESH_INTERVAL)
+        and now - last_refresh < timedelta(minutes=refresh_interval)
     ):
         return
 
@@ -150,24 +164,64 @@ async def async_sync_calendar_schedules(
         return
     events = valid_events
 
-    targets: dict[str, tuple[datetime, float]] = {}
+    calendar_store: Store = entry_data["calendar_store"]
+    saved_calendar = await calendar_store.async_load() or {}
+    previous_snapshot = (
+        saved_calendar.get("events_snapshot", {})
+        if saved_calendar.get("calendar_entity") == calendar_entity
+        else {}
+    )
+    snapshot = {
+        _event_key(event): event["temperature"]
+        for event in events
+    }
+    climate_state = hass.states.get(coordinator.climate_entity)
+    try:
+        hysteresis_c = max(
+            0.1,
+            float(
+                climate_state.attributes.get("target_temp_step", 0.5)
+                if climate_state is not None
+                else 0.5
+            ),
+        )
+    except (TypeError, ValueError):
+        hysteresis_c = 0.5
+
+    targets: dict[str, tuple[datetime, float, bool]] = {}
+    immediate_targets: dict[str, tuple[dict[str, Any], float]] = {}
     present_schedule_ids: set[str] = set()
+    current_event_keys: set[str] = set()
     previous: dict[str, Any] | None = None
     for event in events:
+        current_event_keys.add(_event_key(event))
         if previous is not None:
             contiguous = abs((event["start"] - previous["end"]).total_seconds()) <= 60
-            if contiguous and event["temperature"] > previous["temperature"]:
+            rise = event["temperature"] - previous["temperature"]
+            if contiguous and rise >= hysteresis_c - 0.001:
                 schedule_id = f"calendar:{calendar_entity}:{event['start'].isoformat()}"
                 present_schedule_ids.add(schedule_id)
                 if event["start"] > now:
-                    targets[schedule_id] = (event["start"], event["temperature"])
+                    targets[schedule_id] = (event["start"], event["temperature"], False)
+                elif event["start"] <= now < event["end"]:
+                    old_temperature = previous_snapshot.get(_event_key(event))
+                    if (
+                        old_temperature is not None
+                        and event["temperature"] - float(old_temperature)
+                        >= hysteresis_c - 0.001
+                    ):
+                        immediate_id = (
+                            f"calendar-change:{calendar_entity}:{_event_key(event)}:"
+                            f"{event['temperature']:.2f}"
+                        )
+                        immediate_targets[immediate_id] = (event, event["temperature"])
         previous = event
 
     schedules = entry_data["schedules"]
     climate_entity = coordinator.climate_entity
     configured_temperature_unit = hass.config.units.temperature_unit
     changed = False
-    for schedule_id, (ready_at, target_temperature) in targets.items():
+    for schedule_id, (ready_at, target_temperature, start_immediately) in targets.items():
         native_target = TemperatureConverter.convert(
             target_temperature, UnitOfTemperature.CELSIUS, configured_temperature_unit
         )
@@ -201,6 +255,7 @@ async def async_sync_calendar_schedules(
             "climate_entity": climate_entity,
             "schedule_source": "calendar",
             "calendar_entity": calendar_entity,
+            "start_immediately": start_immediately,
         }
         if existing is not None:
             schedule["dry_run"] = bool(
@@ -210,7 +265,46 @@ async def async_sync_calendar_schedules(
             schedules[schedule_id] = schedule
             changed = True
 
+    for schedule_id, (event, target_temperature) in immediate_targets.items():
+        native_target = TemperatureConverter.convert(
+            target_temperature, UnitOfTemperature.CELSIUS, configured_temperature_unit
+        )
+        existing = schedules.get(schedule_id)
+        if existing is not None:
+            continue
+        schedules[schedule_id] = {
+            "id": schedule_id,
+            "ready_at": now,
+            "target_temperature": target_temperature,
+            "native_target_temperature": native_target,
+            "status": "waiting",
+            "climate_entity": climate_entity,
+            "schedule_source": "calendar_change",
+            "calendar_entity": calendar_entity,
+            "calendar_event_key": _event_key(event),
+            "start_immediately": True,
+        }
+        changed = True
+
     for schedule_id, schedule in list(schedules.items()):
+        if (
+            schedule.get("schedule_source") == "calendar_change"
+            and schedule.get("status") in {"waiting", "dry_run", "dry_run_complete"}
+            and (
+                schedule.get("calendar_entity") != calendar_entity
+                or schedule.get("calendar_event_key") not in current_event_keys
+                or abs(
+                    float(
+                        snapshot.get(schedule.get("calendar_event_key"), float("inf"))
+                    )
+                    - float(schedule.get("target_temperature", float("nan")))
+                )
+                > 0.001
+            )
+        ):
+            schedules.pop(schedule_id)
+            changed = True
+            continue
         if (
             schedule.get("schedule_source") == "calendar"
             and schedule.get("status") in {"waiting", "dry_run", "dry_run_complete"}
@@ -233,9 +327,22 @@ async def async_sync_calendar_schedules(
     if changed:
         await entry_data["store"].async_save(entry_data["serialize_schedules"](schedules))
         _LOGGER.debug(
-            "Synchronized %s rising setpoint(s) from %s",
+            "Synchronized %s rising setpoint(s) and %s active schedule change(s) from %s",
             len(targets),
+            len(immediate_targets),
             calendar_entity,
+        )
+
+    if (
+        saved_calendar.get("calendar_entity") != calendar_entity
+        or saved_calendar.get("events_snapshot") != snapshot
+    ):
+        await calendar_store.async_save(
+            {
+                **saved_calendar,
+                "calendar_entity": calendar_entity,
+                "events_snapshot": snapshot,
+            }
         )
 
 
@@ -255,6 +362,11 @@ async def _remove_pending_calendar_schedules(
             removed = True
     if removed:
         await entry_data["store"].async_save(entry_data["serialize_schedules"](schedules))
+
+
+def _event_key(event: dict[str, Any]) -> str:
+    """Build a stable key for one calendar block across fetches."""
+    return f"{event['start'].isoformat()}|{event['end'].isoformat()}"
 
 
 def _parse_event(raw_event: Any, hass: HomeAssistant) -> dict[str, Any] | None:

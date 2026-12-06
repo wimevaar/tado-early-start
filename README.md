@@ -30,8 +30,10 @@ temperatures are converted to °C internally.
 
 For automatic early starts, also select that room's Tado weekly-plan calendar.
 With Tado Hijack, select the matching **Fetch Weekly Plan** button as well. The
-integration presses that button once during setup and then at most once per day,
-and checks the calendar every five minutes. It recognizes timed events whose
+integration presses that button during setup and every 15 minutes by default
+(configurable from 5 to 360 minutes), and checks the calendar every five
+minutes. Calendar changes are also synchronized immediately when Home Assistant
+updates the calendar entity. It recognizes timed events whose
 summary is a temperature such as `18 °C`; if the summary has no temperature, it
 can read the JSON plan in the event description (`start`, `end`, `temperature`).
 Only a rise from the preceding contiguous setpoint creates an early start.
@@ -41,6 +43,12 @@ integration leaves the running warm-up alone. Events must include valid start
 and end date-times and a Celsius setpoint; all-day or unrecognized events are
 ignored. A calendar is optional, so existing entries keep their manual
 `schedule` and `cancel` behavior.
+The first fetched plan establishes a baseline. If a later fetch changes the
+temperature of the currently active block upward by at least the climate's
+`target_temp_step` (0.5 °C for the Tado living-room entity observed here), the
+new setpoint is sent to Tado immediately; an unchanged, lower, or sub-step
+change does not trigger. Future rising changes still use the learned early-start
+time.
 
 If another heater can warm the same room, select its climate, switch, or
 input-boolean entity as the supplemental heater status. Learning pauses while

@@ -28,7 +28,11 @@ from .const import (
     SERVICE_SCHEDULE,
     UPDATE_INTERVAL_SECONDS,
 )
-from .calendar_schedule import async_update_calendar
+from .calendar_schedule import (
+    async_sync_calendar_schedules,
+    async_update_calendar,
+    configured_calendar,
+)
 from .coordinator import EarlyStartCoordinator
 from .history_training import async_import_history
 
@@ -171,6 +175,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         await async_update_calendar(hass, entry, entry_data)
 
     await async_update_calendar(hass, entry, entry_data)
+    calendar_entity = configured_calendar(entry)
+    if calendar_entity:
+        async def calendar_state_changed(event) -> None:
+            await async_sync_calendar_schedules(
+                hass, calendar_entity, coordinator, entry_data
+            )
+
+        entry.async_on_unload(
+            async_track_state_change_event(hass, [calendar_entity], calendar_state_changed)
+        )
     entry.async_on_unload(
         async_track_time_interval(
             hass,
@@ -189,12 +203,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             climate_entity = schedule["climate_entity"]
             if schedule["status"] == "waiting":
                 data = coordinator.data or {}
-                lead_minutes, _source = coordinator.estimate_minutes(
-                    schedule["target_temperature"],
-                    current_temp=data.get("current_temperature"),
-                    outdoor_temp=data.get("outdoor_temperature"),
-                )
-                start_at = schedule["ready_at"] - timedelta(minutes=lead_minutes)
+                if schedule.get("start_immediately"):
+                    lead_minutes = 0
+                    start_at = now
+                else:
+                    lead_minutes, _source = coordinator.estimate_minutes(
+                        schedule["target_temperature"],
+                        current_temp=data.get("current_temperature"),
+                        outdoor_temp=data.get("outdoor_temperature"),
+                    )
+                    start_at = schedule["ready_at"] - timedelta(minutes=lead_minutes)
                 schedule["proposed_start_at"] = start_at
                 schedule["proposed_lead_minutes"] = lead_minutes
                 schedule["dry_run"] = bool(dry_run)

@@ -3,12 +3,13 @@
     "step": {
       "user": {
         "title": "Configure a room",
-        "description": "Select the Tado weekly-plan calendar for automatic early starts. For Tado Hijack, also select that room's Fetch Weekly Plan button so the plan is refreshed at setup and at most once per day. Enable dry run to calculate and show proposed start times without calling the Tado fetch button or changing climate mode/setpoint. Select a supplemental heater entity to pause training while it heats; training resumes after it has been off for ten minutes. Select it before historical training starts: previously learned samples are retained. The maximum preheat time is adjustable in the integration options. Calendar events are checked every five minutes.",
+        "description": "Select the Tado weekly-plan calendar for automatic early starts. For Tado Hijack, select that room's Fetch Weekly Plan button; it is refreshed every 15 minutes by default, configurable from 5 to 360 minutes. When a fetched plan changes the active block upward by at least one Tado temperature step, the new setpoint is sent immediately. Equal or lower setpoints do nothing. Enable dry run to calculate proposals without calling the fetch button or changing climate mode/setpoint. Select a supplemental heater entity to pause training while it heats; training resumes after it has been off for ten minutes. The maximum preheat time is adjustable in the integration options.",
         "data": {
           "climate_entity": "tado climate entity",
           "temperature_sensor": "Room temperature sensor",
           "calendar_entity": "Tado weekly-plan calendar (optional)",
           "calendar_refresh_button": "Tado Fetch Weekly Plan button (optional)",
+          "calendar_refresh_interval_minutes": "Fetch-plan refresh interval (minutes)",
           "dry_run": "Dry run (calculate proposals without controlling Tado)",
           "auxiliary_heating_entity": "Supplemental heater status entity (optional)",
           "outdoor_temperature_sensor": "Outdoor temperature sensor (optional)",
@@ -32,12 +33,13 @@
     "step": {
       "init": {
         "title": "Estimate settings",
-        "description": "Choose or change the Tado weekly-plan calendar, Fetch Weekly Plan button, and supplemental heater entity here. Dry run shows proposed starts without calling Tado services. Training pauses while the supplemental heater is active and resumes from a new temperature baseline after it has been off for ten minutes. The maximum preheat time for manual and calendar schedules is set below.",
+        "description": "Choose or change the Tado weekly-plan calendar and Fetch Weekly Plan button, and set its refresh interval. Plan changes are applied to an already active block immediately only when its target rises by at least one Tado temperature step; equal or lower targets do nothing. Dry run shows proposals without calling the fetch button or changing a climate mode/setpoint. Training pauses while the supplemental heater is active and resumes from a new temperature baseline after it has been off for ten minutes. The maximum preheat time for manual and calendar schedules is set below.",
         "data": {
           "fallback_minutes_per_degree": "Fallback minutes per °C",
           "max_lead_minutes": "Maximum early-start/preheat time (minutes)",
           "calendar_entity": "Tado weekly-plan calendar (optional)",
           "calendar_refresh_button": "Tado Fetch Weekly Plan button (optional)",
+          "calendar_refresh_interval_minutes": "Fetch-plan refresh interval (minutes)",
           "dry_run": "Dry run (calculate proposals without controlling Tado)",
           "auxiliary_heating_entity": "Supplemental heater status entity (optional)",
           "outdoor_temperature_sensor": "Outdoor temperature sensor (optional)",

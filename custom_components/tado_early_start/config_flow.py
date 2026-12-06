@@ -12,6 +12,7 @@ from .const import (
     CONF_CLIMATE_ENTITY,
     CONF_CALENDAR_ENTITY,
     CONF_CALENDAR_REFRESH_BUTTON,
+    CONF_CALENDAR_REFRESH_INTERVAL_MINUTES,
     CONF_AUXILIARY_HEATING_ENTITY,
     CONF_DRY_RUN,
     CONF_FALLBACK_MINUTES_PER_DEGREE,
@@ -23,6 +24,7 @@ from .const import (
     DEFAULT_FALLBACK_MINUTES_PER_DEGREE,
     DEFAULT_HISTORY_DAYS,
     DEFAULT_MAX_LEAD_MINUTES,
+    DEFAULT_CALENDAR_REFRESH_INTERVAL_MINUTES,
     DOMAIN,
 )
 
@@ -80,6 +82,10 @@ class TadoEarlyStartConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 vol.Optional(CONF_CALENDAR_REFRESH_BUTTON): selector.EntitySelector(
                     selector.EntitySelectorConfig(domain="button")
                 ),
+                vol.Optional(
+                    CONF_CALENDAR_REFRESH_INTERVAL_MINUTES,
+                    default=DEFAULT_CALENDAR_REFRESH_INTERVAL_MINUTES,
+                ): vol.All(vol.Coerce(int), vol.Range(min=5, max=360)),
                 vol.Optional(CONF_AUXILIARY_HEATING_ENTITY): selector.EntitySelector(
                     selector.EntitySelectorConfig(domain=["climate", "switch", "input_boolean"])
                 ),
@@ -139,6 +145,16 @@ class TadoEarlyStartOptionsFlow(config_entries.OptionsFlow):
                         self.config_entry.data.get(CONF_CALENDAR_REFRESH_BUTTON),
                     ),
                 ): selector.EntitySelector(selector.EntitySelectorConfig(domain="button")),
+                vol.Required(
+                    CONF_CALENDAR_REFRESH_INTERVAL_MINUTES,
+                    default=self.config_entry.options.get(
+                        CONF_CALENDAR_REFRESH_INTERVAL_MINUTES,
+                        self.config_entry.data.get(
+                            CONF_CALENDAR_REFRESH_INTERVAL_MINUTES,
+                            DEFAULT_CALENDAR_REFRESH_INTERVAL_MINUTES,
+                        ),
+                    ),
+                ): vol.All(vol.Coerce(int), vol.Range(min=5, max=360)),
                 vol.Optional(
                     CONF_AUXILIARY_HEATING_ENTITY,
                     default=self.config_entry.options.get(
