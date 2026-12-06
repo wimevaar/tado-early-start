@@ -18,6 +18,7 @@ if HA_AVAILABLE:
     from homeassistant.util import dt as dt_util
     from custom_components.tado_early_start import async_setup, async_setup_entry, async_unload_entry
     from custom_components.tado_early_start.calendar_budget import RefreshBudget
+    from custom_components.tado_early_start.calendar_schedule import native_plan_diagnostic
     from custom_components.tado_early_start.config_flow import TadoEarlyStartConfigFlow
     from custom_components.tado_early_start.history_training import run_import
     from homeassistant.exceptions import HomeAssistantError
@@ -211,8 +212,7 @@ class TestRoomIntegration(unittest.IsolatedAsyncioTestCase):
 
     async def test_plan_refresh_is_durable_and_not_confirmed_by_button_return(self):
         option = self.entry.options
-        option["enable_plan_refresh"] = True
-        option["calendar_refresh_button"] = "button.plan"
+        option["enable_plan_refresh"] = False
         self.registry.add("button.plan", "home_refresh_zone_plan_1")
         self.hass.states.async_set("button.plan", "unknown")
         presses = AsyncMock()
@@ -221,6 +221,8 @@ class TestRoomIntegration(unittest.IsolatedAsyncioTestCase):
         self.hass.services.async_register("button", "press", press)
         budget = RefreshBudget(self.hass)
         budget.store = MemoryStore()
+        self.assertEqual(await budget.refresh(self.room, None, force=False), "cache_only")
+        self.assertEqual(presses.await_count, 0)
         first = await budget.refresh(self.room, None, force=True)
         self.assertEqual(first, "refresh_requested")
         restarted = RefreshBudget(self.hass)
@@ -401,3 +403,22 @@ class TestRoomIntegration(unittest.IsolatedAsyncioTestCase):
                 await run_import(self.hass, data, 1)
         self.assertEqual(len(store.records), 1)
         self.assertEqual(len(published), 1)
+
+
+@unittest.skipUnless(HA_AVAILABLE, "Home Assistant is available in the HA CI job")
+class TestCalendarDiagnostics(unittest.TestCase):
+    def test_stale_cache_and_current_parser_failure_are_distinct(self):
+        now = dt_util.utcnow()
+
+        stale, stale_message = native_plan_diagnostic(
+            now - timedelta(days=2), now, None
+        )
+        parser_error, parser_message = native_plan_diagnostic(
+            now, now, "Daily blocks must cover one day without overlaps"
+        )
+
+        self.assertEqual(stale, "stale")
+        self.assertIn("older than 24 hours", stale_message)
+        self.assertEqual(parser_error, "invalid_native_plan")
+        self.assertIn("updated recently but could not be parsed", parser_message)
+        self.assertIn("without overlaps", parser_message)
