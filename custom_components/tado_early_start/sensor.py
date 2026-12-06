@@ -402,19 +402,34 @@ class NextStartProposalSensor(CoordinatorEntity[EarlyStartCoordinator], SensorEn
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         schedule = self._next_schedule()
-        if schedule is None:
-            return {}
-        ready_at = schedule.get("ready_at")
-        return {
-            "target_temperature": schedule.get("target_temperature"),
-            "ready_at": ready_at.isoformat() if isinstance(ready_at, datetime) else None,
-            "proposed_start_at": schedule["proposed_start_at"].isoformat(),
-            "proposed_lead_minutes": schedule.get("proposed_lead_minutes"),
-            "schedule_source": schedule.get("schedule_source", "manual"),
-            "schedule_status": schedule.get("status"),
-            "dry_run": bool(schedule.get("dry_run", False)),
-            "climate_entity": schedule.get("climate_entity"),
+        data = self.coordinator.data or {}
+        attributes: dict[str, Any] = {
+            "last_manual_action": data.get("last_manual_action"),
+            "last_manual_action_at": data.get("last_manual_action_at"),
+            "last_manual_action_schedules_affected": data.get(
+                "last_manual_action_schedules_affected", 0
+            ),
         }
+        if schedule is None:
+            return attributes
+        ready_at = schedule.get("ready_at")
+        attributes.update(
+            {
+                "target_temperature": schedule.get("target_temperature"),
+                "ready_at": ready_at.isoformat()
+                if isinstance(ready_at, datetime)
+                else None,
+                "proposed_start_at": schedule["proposed_start_at"].isoformat(),
+                "proposed_lead_minutes": schedule.get("proposed_lead_minutes"),
+                "estimate_source": schedule.get("estimate_source"),
+                "last_calculated_at": schedule.get("last_calculated_at"),
+                "schedule_source": schedule.get("schedule_source", "manual"),
+                "schedule_status": schedule.get("status"),
+                "dry_run": bool(schedule.get("dry_run", False)),
+                "climate_entity": schedule.get("climate_entity"),
+            }
+        )
+        return attributes
 
 
 class CalendarLastSyncSensor(CoordinatorEntity[EarlyStartCoordinator], SensorEntity):
