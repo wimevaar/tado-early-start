@@ -1,7 +1,14 @@
 """Contract-independent tests for pure room evaluation."""
+import importlib.util
 import unittest
 from datetime import datetime, timedelta, timezone
-from custom_components.tado_early_start.room_runtime import RoomSnapshot, evaluate_room
+from pathlib import Path
+
+MODULE_PATH = Path(__file__).parents[1] / "custom_components/tado_early_start/room_runtime.py"
+SPEC = importlib.util.spec_from_file_location("room_runtime", MODULE_PATH)
+MODULE = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(MODULE)
+RoomSnapshot, evaluate_room = MODULE.RoomSnapshot, MODULE.evaluate_room
 
 NOW = datetime(2026, 12, 6, 12, tzinfo=timezone.utc)
 
@@ -21,16 +28,11 @@ class TestRoomEvaluation(unittest.TestCase):
 
     def test_priority_blockers_fail_closed(self):
         for changes, code in [
-            ({"paused": True}, "F1_PAUSED"),
-            ({"dry_run": True}, "F1_DRY_RUN"),
-            ({"zone_unique": False}, "F1_DUPLICATE_ZONE"),
-            ({"contract_version": None}, "F1_NO_CONTRACT"),
-            ({"effective_presence": None}, "F2_NOT_AUTHORIZED"),
-            ({"permission": None}, "F2_NOT_AUTHORIZED"),
-            ({"overlay": True}, "F3_ZONE_HELD"),
-            ({"pending_external": True}, "F3_ZONE_HELD"),
-            ({"zone_mode": "OFF"}, "F3_ZONE_HELD"),
-            ({"indoor_c": float("nan")}, "F4_INVALID_EVIDENCE"),
+            ({"paused": True}, "F1_PAUSED"), ({"dry_run": True}, "F1_DRY_RUN"),
+            ({"zone_unique": False}, "F1_DUPLICATE_ZONE"), ({"contract_version": None}, "F1_NO_CONTRACT"),
+            ({"effective_presence": None}, "F2_NOT_AUTHORIZED"), ({"permission": None}, "F2_NOT_AUTHORIZED"),
+            ({"overlay": True}, "F3_ZONE_HELD"), ({"pending_external": True}, "F3_ZONE_HELD"),
+            ({"zone_mode": "OFF"}, "F3_ZONE_HELD"), ({"indoor_c": float("nan")}, "F4_INVALID_EVIDENCE"),
         ]:
             with self.subTest(changes=changes):
                 self.assertEqual(evaluate_room(snapshot(**changes), 10).code, code)
