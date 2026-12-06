@@ -29,10 +29,11 @@ from .const import (
     UPDATE_INTERVAL_SECONDS,
 )
 from .regression import WarmupRegression
+from .hijack_adapter import fresh, number, stamp
 
 _LOGGER = logging.getLogger(__name__)
-_MIN_VALID_RATE = 0.005  # °C/min; ignore tiny sensor noise
-_MAX_VALID_RATE = 0.20  # °C/min; ignore bad readings and direct sunlight spikes
+_MIN_VALID_RATE = 0.003  # °C/min; ignore tiny sensor noise
+_MAX_VALID_RATE = 0.30  # °C/min; ignore bad readings and direct sunlight spikes
 
 
 def temperature_state_to_c(state: State | None) -> float | None:
@@ -46,11 +47,11 @@ def temperature_state_to_c(state: State | None) -> float | None:
         value = attributes.get("temperature")
         unit = attributes.get(
             "temperature_unit",
-            attributes.get("unit_of_measurement", UnitOfTemperature.CELSIUS),
+            attributes.get("unit_of_measurement"),
         )
     else:
         value = state.state
-        unit = attributes.get("unit_of_measurement", UnitOfTemperature.CELSIUS)
+        unit = attributes.get("unit_of_measurement")
     try:
         return TemperatureConverter.convert(
             float(value), unit, UnitOfTemperature.CELSIUS
@@ -61,14 +62,14 @@ def temperature_state_to_c(state: State | None) -> float | None:
 
 def is_auxiliary_heating_active(state) -> bool:
     """Return whether an optional supplemental heater is actively heating."""
-    if state is None or state.state in ("unknown", "unavailable"):
+    if state is None or state.state in ("unknown", "unavailable") or state.attributes.get("restored"):
         return True
     if state.state == "off":
         return False
     if state.entity_id.startswith("climate."):
         action = state.attributes.get("hvac_action")
-        return action == "heating" if action is not None else state.state == "heat"
-    return state.state == "on"
+        return action != "idle"
+    return state.state != "off"
 
 
 class EarlyStartCoordinator(DataUpdateCoordinator[dict[str, float | int | str | None]]):
@@ -120,6 +121,7 @@ class EarlyStartCoordinator(DataUpdateCoordinator[dict[str, float | int | str | 
         super().__init__(
             hass,
             _LOGGER,
+            config_entry=entry,
             name=f"{DOMAIN}_{entry.entry_id}",
             update_interval=timedelta(seconds=UPDATE_INTERVAL_SECONDS),
         )
@@ -157,15 +159,7 @@ class EarlyStartCoordinator(DataUpdateCoordinator[dict[str, float | int | str | 
         current_temp: float | None = None
         target_temp: float | None = None
         outdoor_temp: float | None = None
-        if temp_state is not None:
-            try:
-                current_temp = TemperatureConverter.convert(
-                    float(temp_state.state),
-                    temp_state.attributes.get("unit_of_measurement", UnitOfTemperature.CELSIUS),
-                    UnitOfTemperature.CELSIUS,
-                )
-            except (TypeError, ValueError):
-                current_temp = None
+        current_temp = temperature_state_to_c(temp_state)
         if climate_state is not None:
             try:
                 target_temp = TemperatureConverter.convert(
@@ -180,30 +174,12 @@ class EarlyStartCoordinator(DataUpdateCoordinator[dict[str, float | int | str | 
         outdoor_temp = temperature_state_to_c(outdoor_state)
         previous_data = self.data or {}
 
-        sample_time = (
-            now
-            if self._previous is None or temp_state is None
-            else temp_state.last_updated
-        )
-        if auxiliary_learning_blocked:
-            # Break the sample interval, but retain clean rates from before auxiliary heat.
-            self._previous = None
-        elif current_temp is not None and (
-            self._previous is None or sample_time > self._previous[0]
-        ):
-            if self._previous is not None:
-                prev_time, prev_temp = self._previous
-                elapsed = (sample_time - prev_time).total_seconds() / 60
-                delta = current_temp - prev_temp
-                heat_active = self._heating_requested(climate_state, current_temp, target_temp)
-                if 0.9 <= elapsed <= 20 and heat_active and delta > 0:
-                    rate = delta / elapsed
-                    if _MIN_VALID_RATE <= rate <= _MAX_VALID_RATE:
-                        self._rates.append((sample_time, rate))
-            self._previous = (sample_time, current_temp)
-
-        while self._rates and now - self._rates[0][0] > timedelta(hours=2):
-            self._rates.popleft()
+        if not number(current_temp, -10, 50):
+            current_temp = None
+        if not number(target_temp, 0, 40):
+            target_temp = None
+        if not fresh(getattr(outdoor_state, "last_reported", None), now, 60) or not number(outdoor_temp, -60, 65):
+            outdoor_temp = None
 
         rate = self.learned_rate
         lead = None
@@ -236,6 +212,7 @@ class EarlyStartCoordinator(DataUpdateCoordinator[dict[str, float | int | str | 
                 "waiting" if self.calendar_entity else "not_configured",
             ),
             "calendar_sync_message": previous_data.get("calendar_sync_message"),
+            "calendar_fetch_status": previous_data.get("calendar_fetch_status"),
             "calendar_event_count": previous_data.get("calendar_event_count", 0),
             "calendar_invalid_event_count": previous_data.get(
                 "calendar_invalid_event_count", 0
@@ -308,6 +285,26 @@ class EarlyStartCoordinator(DataUpdateCoordinator[dict[str, float | int | str | 
         # Trimming one value at each end avoids a single faulty temperature update.
         core = values[1:-1] if len(values) >= 5 else values
         return sum(core) / len(core)
+
+    def set_training_dataset(self, dataset: dict) -> None:
+        """Publish a complete committed dataset for this source binding."""
+        cutoff = dt_util.utcnow() - timedelta(days=90)
+        samples = {
+            field: [sample for sample in dataset.get(field, []) if (
+                (end := stamp(sample.get("ended_at"))) is not None and end >= cutoff
+            )]
+            for field in ("samples", "rates")
+        }
+        live = [sample for sample in samples["rates"] if sample["source"] == "live"]
+        self._rates.clear()
+        if len(live) >= 3 and len({sample["ended_at"][:10] for sample in live}) >= 2:
+            for sample in live[-60:]:
+                self._rates.append((stamp(sample["ended_at"]), sample["rate_c_per_minute"]))
+        history = [sample for sample in samples["rates"] if sample["source"] == "recorder"]
+        if len({sample["ended_at"][:10] for sample in history}) < 2:
+            history = []
+        self.set_historical_rates(history)
+        self.model = WarmupRegression(samples["samples"], self.fallback_minutes_per_degree, samples["rates"])
 
     def set_historical_rates(self, samples: list[dict]) -> None:
         """Replace the historical clean heating-rate observations."""
@@ -382,12 +379,14 @@ class EarlyStartCoordinator(DataUpdateCoordinator[dict[str, float | int | str | 
                 )
             except (TypeError, ValueError):
                 current_temp = None
-        if current_temp is None or current_temp >= target:
+        if not number(current_temp, -10, 50) or not number(target, 0, 40) or current_temp >= target:
             return 0, "already_at_temperature"
         if outdoor_temp is None and self.outdoor_temperature_sensor:
-            outdoor_temp = temperature_state_to_c(
-                self.hass.states.get(self.outdoor_temperature_sensor)
-            )
+            outdoor = self.hass.states.get(self.outdoor_temperature_sensor)
+            if fresh(getattr(outdoor, "last_reported", None), dt_util.utcnow(), 60):
+                outdoor_temp = temperature_state_to_c(outdoor)
+            if not number(outdoor_temp, -60, 65):
+                outdoor_temp = None
         gap = target - current_temp
         model_minutes = self.model.predict(gap, outdoor_temp, self.max_lead_minutes)
         if model_minutes is not None:

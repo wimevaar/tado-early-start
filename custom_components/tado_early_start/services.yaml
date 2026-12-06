@@ -1,8 +1,9 @@
 schedule:
   name: Schedule early start
   description: >-
-    Set the selected tado room to the requested temperature early enough to
-    estimate reaching it by ready_at. Times must include a timezone or be local HA time.
+    Plan a future early start for one or more rooms. An enabled room can request
+    one timed heating action before ready_at. Use an ISO datetime with offset
+    or unambiguous local Home Assistant time.
   fields:
     target_temperature:
       name: Target temperature

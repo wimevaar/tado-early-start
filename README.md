@@ -16,6 +16,23 @@ integration's configuration flow in your own Home Assistant instance.
 > **HACS:** Add this repository in HACS as a custom repository of type
 > **Integration**. Inclusion in HACS's default store is a separate review process.
 
+## v0.3.0 Safe & Sound
+
+Requires Home Assistant 2026.8 or newer for the supported Hijack setup.
+
+Enable automatic heating per room in **Options**. Early Start detects tado
+Home/Away through Hijack. If those signals are unavailable, select one fallback
+presence entity. A vacation block is optional. Automatic heating requires one
+enabled Hijack home with unambiguous climate entity names. Calendar starts
+require a matching fresh native weekly plan. Manual schedules can work without one.
+
+The learned estimate and configured maximum determine when heating starts.
+Early Start requests a relative tado timer. On Away during the planned warm-up,
+Early Start requests the regular schedule immediately by default. Choose **Let
+the timer finish** to keep the timer instead. Early Start does not track who
+set the override. Hijack may deliver an accepted command after reconnecting.
+Pause and Cancel stop future requests, and Dry run only calculates proposals.
+
 ## Install through HACS
 
 [![Open this repository in Home Assistant](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=wimevaar&repository=tado-early-start&category=integration)
@@ -25,23 +42,17 @@ Open HACS, choose **Custom repositories**, add
 `https://github.com/wimevaar/tado-early-start`, and select **Integration**. Then
 install **tado Early Start** and restart Home Assistant.
 
-## Updating
+## Updating from 0.2.10
 
-Install new releases over the existing integration files, then restart Home
-Assistant when convenient. Keep the existing integration entry in place: its
-room settings, schedules, and learned model are stored separately in Home
-Assistant's storage and are not reset by a code update. Release 0.2.5 adds saved
-historical heating-rate measurements and automatically reprocesses Recorder
-data once after upgrading. Release 0.2.6 refines which clean rises are accepted.
-Release 0.2.8 shows the integration under Integrations, keeps a durable last
-calendar-sync timestamp, and explains the warm-up equation in plain language.
-Release 0.2.9 estimates time to the next valid calendar target without applying
-the schedule-start limit, and keeps the model equation visible after the target
-has been reached. Version 0.2.10 adds room buttons to recalculate the proposed
-start time, synchronize the calendar, and cancel pending planned starts.
-You can also use the room's **Retrain from history** button to repeat the import
-for the configured lookback period. It replaces imported rate measurements
-without deleting live or completed warm-up samples.
+Install over the existing integration files and restart Home Assistant. Keep the
+existing entries. Early Start retains future manual schedules, configuration,
+entity IDs, cancellation records, and the original stores. The new model uses a
+separate store and may use a fallback while gathering verifiable observations.
+
+Previous training samples are left in their original store. v0.3.0 learns
+from scratch. Recorder import is available on request if enabled in Options.
+Before downgrading, pause automatic heating and review tado and the old
+version's stored schedules before reactivation.
 
 ## Manual install and configure
 
@@ -53,20 +64,18 @@ sensor. Optionally select an outdoor temperature source in the setup form or
 integration options: any temperature sensor or weather entity can be used,
 regardless of provider (for example Buienradar or yr.no). For weather entities,
 the integration reads the standard `temperature` attribute. Choose whether to
-import historical training data and the maximum lookback period (30 days by
-default, up to 90). The query runs in the background and can take a while; it
-does not block Home Assistant startup. The **Historical training** sensor shows
+enable on-demand Recorder import and choose its lookback period (30 days by
+default, up to 90). The query runs in the background after you press **Retrain
+from history**. The **Historical training** sensor shows
 its status and processing progress. All model temperatures are converted to °C
 internally.
 
-For automatic early starts, select the room's Tado weekly-plan calendar. With
-Tado Hijack, also select the matching **Fetch Weekly Plan** button. The
-integration presses it during setup and every 15 minutes by default; change the
-interval from 5 to 360 minutes in options. Failed presses are recorded and are
-not retried more often than that interval. It checks events every five minutes
-and also synchronizes when Home Assistant updates the calendar entity. Reusing
-one button for multiple rooms is supported; the integration shares a refresh
-cooldown to avoid pressing it once per room.
+For scheduled early starts, select the room's native Hijack weekly-plan calendar.
+Early Start reads the cached plan. To permit additional plan reads, also select
+the matching room **Fetch Weekly Plan** button and enable **Allow plan refresh**.
+The refresh budget permits at most four requests per tado home in 24 hours and
+at least one hour between attempts on the same button. The calendar timestamp
+shows when Hijack actually updated its cache.
 
 The calendar must expose timed events with a valid start and end. A block is
 recognized when its summary is a temperature such as `18 °C`, or when its
@@ -84,15 +93,10 @@ or failed fetches.
 Only a rise from the preceding contiguous setpoint creates an early start.
 Repeated equal setpoints and falling setpoints do not. Edits or deletions update
 or remove starts that have not begun. Once an early start is running, a later
-calendar edit or deletion does not interrupt that warm-up. If the currently
-active block is edited upward by at least one climate `target_temp_step`, the
-new setpoint is sent immediately. The first fetched plan is only a baseline, so
-an initial fetch does not cause a surprise setpoint change.
+calendar edit or deletion does not interrupt that warm-up. Tado handles changes to the currently active block. Early Start reconciles future proposals.
 
-The integration sends a one-time climate setpoint when an early start begins;
-it does not send a separate restore command. It expects Tado/Hijack to resume
-the weekly plan at the next scheduled block. Confirm this behavior for your
-Tado setup, especially if you also make manual setpoint changes. A calendar is
+The integration asks Hijack to set a timed temperature once per opportunity.
+Tado controls the zone again when the timer runs out. A calendar is
 optional, so entries without one keep the manual `schedule` and `cancel`
 services.
 
@@ -138,42 +142,19 @@ historical heating-rate model, the minutes-per-degree coefficient is the
 reciprocal of the median learned rate. Current estimate status is shown
 separately from the model equation.
 
-When enough varied outdoor readings are available, the regression equation
-includes a cold-weather interaction term. The attributes show what each
-coefficient contributes, the number and range of training samples, and the
-in-sample MAE/RMSE. Those error values describe fit to training data, not
-performance on unseen warm-ups. Before eight regression samples, the sensor
-explains that it is using the historical rate or fallback instead.
-
 ## How it learns
 
-When a scheduled setpoint starts, the integration records the indoor
-temperature, requested temperature, and (if configured) outdoor temperature.
-When the room sensor reaches the target, it stores the elapsed warm-up time.
-If the room misses the ready-by time, it estimates the full duration from the
-observed rise rate and remaining temperature gap, then stores that estimate.
-Training data is saved across Home Assistant restarts and capped at 200 runs
-per room.
+The room collects clean, observed warm-ups and heating-rate windows. Recorder
+can supply additional observations while the room follows its schedule.
+Historical import runs in the background. Retraining replaces only the Recorder
+observations for the current inputs. Older raw data remains in its original
+storage, and the new model uses the observations it can validate.
 
-If historical training is enabled, it also reads the selected entities from
-Home Assistant Recorder. It learns from each valid indoor-temperature rise while
-Tado is requesting heat and the selected auxiliary heater is off; it does not
-need to see the room reach its setpoint. Completed warm-ups still provide
-duration samples for the regression model. The selected number of days is a
-maximum lookback window: only data Recorder actually retained within that
-period can be used. The room device's **Retrain from history** button repeats
-the import for that window. History removed by Recorder's retention policy is
-unavailable. Temperature-rate samples compare readings over a 20–60 minute
-window, rather than relying on one small sensor update, and are limited to one
-sample every 15 minutes. This accommodates sensors that report temperature in
-small, frequent increments.
-
-After eight valid warm-up observations, it fits a small ridge regression in
-plain Python. The base model predicts duration from the indoor-to-target gap.
-Once there are at least eight runs with outdoor readings spanning at least
-3 °C, the model also uses a cold-weather interaction with the indoor-to-target
-gap. No external machine-learning package is required. The maximum lead setting
-caps scheduled start times, not the Estimated heat-up time sensor.
+A model uses held-out day groups to decide whether regression improves on the
+existing rate estimate or fallback. Outdoor effects are used only with enough
+variation and held-out examples. Open or unknown heating conditions, incomplete
+warm-ups, and missing evidence never become duration labels.
+The **Warm-up model** sensor exposes sample counts and validation error.
 
 Until there are enough training observations, it falls back to the recent
 observed heating rate, then the median of historical Tado-only temperature-rise
@@ -206,21 +187,14 @@ mode: single
 
 The automation can run before the desired time; scheduling starts as soon as
 the call is made and the integration waits until the calculated start time.
-The requested climate setpoint stays active until Tado, a user, or another
-automation changes it. The integration does not send a separate restore
-command; for a Tado weekly plan, verify that Tado/Hijack applies the next block
-as expected. Call `tado_early_start.cancel` with the room's climate entity to
+The heat request expires when its tado timer runs out unless a user or other automation supersedes it. Call `tado_early_start.cancel` with the room's climate entity to
 remove its pending schedules.
 
 For HACS default-store inclusion, follow the current HACS submission criteria
 and run its validation tools. This repository includes the Unlicense; see
 `LICENSE` for its terms.
 
-If the climate entity is off when early start begins, the integration switches
-it to heat and then sets the requested temperature. In auto mode, it only sets
-the temperature and leaves the mode unchanged. The Tado/Hijack schedule should
-apply its next setpoint at its normal block boundary; the integration does not
-force a mode or setpoint restoration at that time.
+Automatic requests require the room to be on its schedule. An off room or a room with an override is skipped.
 
 ## Limits
 
@@ -229,16 +203,13 @@ force a mode or setpoint restoration at that time.
 - Outdoor influence is learned only when the sensor has supplied enough varied
   readings during historical or scheduled warm-ups. Until then, the indoor-only
   model or fallback is used.
-- Missed-deadline runs are approximate labels based on the observed rate, so
-  they are less reliable than runs where the target was reached.
 - Heat-up time also depends on ventilation, occupancy, heating output, and
   thermal mass. The estimate is a guide. Scheduled starts are bounded by the
   maximum lead setting; the diagnostic estimate is not.
 
-## Run the calendar logic tests
+## Run the tests
 
-The calendar parser and transition rules have unit tests that do not need a
-running Home Assistant instance. From the repository root, run:
+The pure tests run without Home Assistant. CI also runs the service and room tests on Home Assistant 2026.8 and 2026.12. From the repository root, run:
 
 ```sh
 python3 -m unittest discover -s tests -v

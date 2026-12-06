@@ -29,8 +29,46 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
             WarmupModelSensor(coordinator, entry),
             NextStartProposalSensor(coordinator, entry, entry_data["schedules"]),
             CalendarLastSyncSensor(coordinator, entry),
+            ControlStatusSensor(coordinator, entry),
         ]
     )
+
+
+class ControlStatusSensor(CoordinatorEntity[EarlyStartCoordinator], SensorEntity):
+    """Expose the current gate or command status in the configured language."""
+
+    _attr_has_entity_name = True
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_translation_key = "control_status"
+    _attr_options = [
+        "observation", "paused", "dry_run", "vacation_blocked", "home_unconfirmed",
+        "storage_unavailable", "clock_behind", "unsupported_hijack_route",
+        "quota_unavailable", "zone_not_on_schedule", "temperature_unavailable", "waiting",
+        "manual_conflict", "preparing_timer", "warming", "timer_request_failed",
+        "away", "away_timer_running", "away_resumed", "away_resume_failed",
+    ]
+
+    def __init__(self, coordinator, entry):
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{entry.entry_id}_control_status"
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, entry.entry_id)}, name=entry.title,
+            manufacturer="tado", model="Early Start helper",
+        )
+
+    @property
+    def native_value(self):
+        return (self.coordinator.data or {}).get("control_reason", "observation")
+
+    @property
+    def extra_state_attributes(self):
+        data = self.coordinator.data or {}
+        return {
+            key: data.get(key) for key in (
+                "temperature_observed_at", "operator_gate_state", "warming_until",
+            )
+        }
 
 
 class MinutesToTargetSensor(CoordinatorEntity[EarlyStartCoordinator], SensorEntity):
@@ -404,6 +442,10 @@ class NextStartProposalSensor(CoordinatorEntity[EarlyStartCoordinator], SensorEn
         schedule = self._next_schedule()
         data = self.coordinator.data or {}
         attributes: dict[str, Any] = {
+            "control_reason": data.get("control_reason"),
+            "paused": data.get("control_paused", False),
+            "operator_gate_state": data.get("operator_gate_state"),
+            "temperature_observed_at": data.get("temperature_observed_at"),
             "last_manual_action": data.get("last_manual_action"),
             "last_manual_action_at": data.get("last_manual_action_at"),
             "last_manual_action_schedules_affected": data.get(
@@ -421,7 +463,9 @@ class NextStartProposalSensor(CoordinatorEntity[EarlyStartCoordinator], SensorEn
                 else None,
                 "proposed_start_at": schedule["proposed_start_at"].isoformat(),
                 "proposed_lead_minutes": schedule.get("proposed_lead_minutes"),
+                "execution_lead_minutes": schedule.get("execution_lead_minutes"),
                 "estimate_source": schedule.get("estimate_source"),
+                "schedule_control_reason": schedule.get("control_reason"),
                 "last_calculated_at": schedule.get("last_calculated_at"),
                 "schedule_source": schedule.get("schedule_source", "manual"),
                 "schedule_status": schedule.get("status"),
@@ -464,6 +508,7 @@ class CalendarLastSyncSensor(CoordinatorEntity[EarlyStartCoordinator], SensorEnt
         data = self.coordinator.data or {}
         return {
             "sync_status": data.get("calendar_sync_state", "not_configured"),
+            "fetch_status": data.get("calendar_fetch_status", "cache_only"),
             "message": data.get("calendar_sync_message", "Waiting for the first calendar check."),
             "calendar_entity": data.get("calendar_entity"),
             "event_count": data.get("calendar_event_count", 0),

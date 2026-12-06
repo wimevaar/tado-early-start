@@ -18,6 +18,36 @@
     "sensor": {
       "calendar_last_sync": {
         "name": "Calendar last sync"
+      },
+      "control_status": {
+        "name": "Early Start control",
+        "state": {
+          "observation": "Observation",
+          "paused": "Paused",
+          "dry_run": "Dry run",
+          "vacation_blocked": "Vacation permission missing or blocked",
+          "home_unconfirmed": "Home permission unconfirmed",
+          "storage_unavailable": "Storage unavailable",
+          "unsupported_hijack_route": "Hijack cloud route or action unavailable",
+          "quota_unavailable": "Tado API budget unavailable",
+          "zone_not_on_schedule": "Room not confirmed on schedule",
+          "temperature_unavailable": "Temperature not fresh or unavailable",
+          "waiting": "Waiting",
+          "manual_conflict": "Manual schedule takes priority",
+          "preparing_timer": "Preparing timer request",
+          "clock_behind": "System clock moved backwards",
+          "warming": "Warming up",
+          "timer_request_failed": "Timer request failed",
+          "away": "Away",
+          "away_timer_running": "Away, timer still running",
+          "away_resumed": "Away, schedule resumed",
+          "away_resume_failed": "Away, schedule request failed"
+        }
+      }
+    },
+    "switch": {
+      "pause": {
+        "name": "Pause early heating"
       }
     }
   },
@@ -36,7 +66,9 @@
           "auxiliary_heating_entity": "Supplemental heater status (optional)",
           "outdoor_temperature_sensor": "Outdoor temperature source (optional)",
           "history_training_enabled": "Import historical training data",
-          "history_days": "Maximum Recorder lookback (days)"
+          "history_days": "Maximum Recorder lookback (days)",
+          "presence_entity": "Fallback presence entity",
+          "away_action": "When becoming Away during warm-up"
         },
         "data_description": {
           "climate_entity": "Select the Tado climate entity for this room. It receives the requested setpoint when an early start begins.",
@@ -48,7 +80,8 @@
           "auxiliary_heating_entity": "Select a climate, switch, or input boolean for another heater in this room. Learning pauses while it is active and resumes after it has been off for ten minutes.",
           "outdoor_temperature_sensor": "Choose any temperature sensor or weather entity, regardless of provider (for example Buienradar or yr.no). For weather entities, the integration reads the standard temperature attribute. Leave empty to train without outdoor temperature.",
           "history_training_enabled": "Learn from clean temperature rises in the selected Recorder period, even when the room did not reach its setpoint. While enabled, use the room's Retrain from history button to import this period again. Turning this off skips historical imports; live training remains available.",
-          "history_days": "This is the maximum lookback window, not a request for that many recorded days. Home Assistant imports only data Recorder actually retained within this period. If no usable history exists, no historical samples are added; live training can still begin later."
+          "history_days": "This is the maximum lookback window, not a request for that many recorded days. Home Assistant imports only data Recorder actually retained within this period. If no usable history exists, no historical samples are added; live training can still begin later.",
+          "presence_entity": "Used when tado presence is unavailable. Home or on means present."
         }
       }
     },
@@ -78,7 +111,12 @@
           "auxiliary_heating_entity": "Supplemental heater status (optional)",
           "outdoor_temperature_sensor": "Outdoor temperature source (optional)",
           "history_training_enabled": "Import historical training data",
-          "history_days": "Maximum Recorder lookback (days)"
+          "history_days": "Maximum Recorder lookback (days)",
+          "operator_gate_entity": "Vacation or block signal (on blocks heating)",
+          "active_control": "Enable automatic timed heating",
+          "enable_plan_refresh": "Allow plan refresh",
+          "presence_entity": "Fallback presence entity",
+          "away_action": "When becoming Away during warm-up"
         },
         "data_description": {
           "fallback_minutes_per_degree": "Used until the model has enough observations or a recent measured heating rate. The default is 12 minutes per °C.",
@@ -90,8 +128,21 @@
           "auxiliary_heating_entity": "Learning pauses while this other heater is active and resumes after it has been off for ten minutes.",
           "outdoor_temperature_sensor": "Choose any temperature sensor or weather entity, regardless of provider (for example Buienradar or yr.no). For weather entities, the integration reads the standard temperature attribute. Leave empty to train without outdoor temperature.",
           "history_training_enabled": "Learn from clean temperature rises in the selected Recorder period, even when the room did not reach its setpoint. While enabled, use the room's Retrain from history button to import this period again. Turning this off skips historical imports; live training remains available.",
-          "history_days": "Maximum lookback window. Only Recorder data actually retained within this period is imported. No usable history means no historical samples; live training can still begin later."
+          "history_days": "Maximum lookback window. Only Recorder data actually retained within this period is imported. No usable history means no historical samples; live training can still begin later.",
+          "active_control": "Uses the configured maximum warm-up time and Away action.",
+          "presence_entity": "Used when tado presence is unavailable. Home or on means present."
         }
+      }
+    },
+    "error": {
+      "missing_hijack": "Select a currently available Hijack heating entity."
+    }
+  },
+  "selector": {
+    "away_action": {
+      "options": {
+        "resume": "Resume tado schedule",
+        "let_timer_finish": "Let the timer finish"
       }
     }
   }
