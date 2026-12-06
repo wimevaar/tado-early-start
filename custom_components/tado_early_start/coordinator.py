@@ -17,6 +17,7 @@ from homeassistant.util.unit_conversion import TemperatureConverter
 from .const import (
     AUXILIARY_HEATING_COOLDOWN_MINUTES,
     CONF_AUXILIARY_HEATING_ENTITY,
+    CONF_CALENDAR_ENTITY,
     CONF_CLIMATE_ENTITY,
     CONF_FALLBACK_MINUTES_PER_DEGREE,
     CONF_MAX_LEAD_MINUTES,
@@ -82,6 +83,9 @@ class EarlyStartCoordinator(DataUpdateCoordinator[dict[str, float | int | str | 
     ) -> None:
         self.climate_entity = entry.data[CONF_CLIMATE_ENTITY]
         self.temperature_sensor = entry.data[CONF_TEMPERATURE_SENSOR]
+        self.calendar_entity = entry.options.get(
+            CONF_CALENDAR_ENTITY, entry.data.get(CONF_CALENDAR_ENTITY)
+        )
         self.auxiliary_heating_entity = entry.options.get(
             CONF_AUXILIARY_HEATING_ENTITY,
             entry.data.get(CONF_AUXILIARY_HEATING_ENTITY),
@@ -174,6 +178,7 @@ class EarlyStartCoordinator(DataUpdateCoordinator[dict[str, float | int | str | 
             except (TypeError, ValueError):
                 target_temp = None
         outdoor_temp = temperature_state_to_c(outdoor_state)
+        previous_data = self.data or {}
 
         sample_time = (
             now
@@ -218,6 +223,24 @@ class EarlyStartCoordinator(DataUpdateCoordinator[dict[str, float | int | str | 
             "auxiliary_learning_blocked": auxiliary_learning_blocked,
             "training_samples": self.model.sample_count,
             "historical_rate_samples": self.historical_rate_sample_count,
+            "calendar_entity": self.calendar_entity,
+            "calendar_last_sync": previous_data.get("calendar_last_sync"),
+            "calendar_sync_state": previous_data.get(
+                "calendar_sync_state",
+                "waiting" if self.calendar_entity else "not_configured",
+            ),
+            "calendar_sync_message": previous_data.get("calendar_sync_message"),
+            "calendar_event_count": previous_data.get("calendar_event_count", 0),
+            "calendar_invalid_event_count": previous_data.get(
+                "calendar_invalid_event_count", 0
+            ),
+            "calendar_last_fetch_attempt": previous_data.get(
+                "calendar_last_fetch_attempt"
+            ),
+            "calendar_last_fetch_success": previous_data.get(
+                "calendar_last_fetch_success"
+            ),
+            "calendar_last_fetch_error": previous_data.get("calendar_last_fetch_error"),
             **self._history_progress,
         }
 
