@@ -4,6 +4,8 @@ import asyncio
 from datetime import timedelta
 import importlib.util
 import inspect
+from hashlib import sha256
+import json
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -19,6 +21,7 @@ if HA_AVAILABLE:
     from custom_components.tado_early_start.config_flow import TadoEarlyStartConfigFlow
     from custom_components.tado_early_start.history_training import run_import
     from homeassistant.exceptions import HomeAssistantError
+    from homeassistant.helpers.storage import Store
     from custom_components.tado_early_start.room_control import Room, load_records
 
 
@@ -245,6 +248,39 @@ class TestRoomIntegration(unittest.IsolatedAsyncioTestCase):
             result = unsubscribe()
             if inspect.isawaitable(result):
                 await result
+
+    async def test_setup_detects_away_event_and_ignores_old_model_store(self):
+        self.hass.config_entries.async_forward_entry_setups = AsyncMock()
+        self.hass.config_entries.async_unload_platforms = AsyncMock(return_value=True)
+        listeners = []
+        entry = SimpleNamespace(
+            entry_id="setup_away", title="Kitchen", pref_disable_polling=False,
+            options={**self.entry.options, "history_training_enabled": False},
+            data={"climate_entity": "climate.kitchen", "temperature_sensor": "sensor.indoor"},
+            async_on_unload=listeners.append, add_update_listener=lambda _: lambda: None,
+        )
+        old = Store(self.hass, 1, "tado_early_start_setup_away_model_v2")
+        fingerprint = sha256(json.dumps([
+            self.registry.async_get("climate.kitchen").id, "sensor.indoor", None, None, None, "input_boolean.vacation",
+        ]).encode()).hexdigest()[:24]
+        await old.async_save({"datasets": {fingerprint: {"samples": [{
+            "gap_c": 2, "outdoor_c": None, "minutes": 35, "source": "live",
+            "ended_at": dt_util.utcnow().isoformat(),
+        }]}}})
+        self.assertTrue(await async_setup_entry(self.hass, entry))
+        room = self.hass.data["tado_early_start"]["entries"][entry.entry_id]["room"]
+        try:
+            self.assertEqual(room.coordinator.model.sample_count, 0)
+            room.state["warming_until"] = (dt_util.utcnow() + timedelta(minutes=8)).isoformat()
+            self.hass.states.async_set("binary_sensor.presence_state", "off")
+            await self.hass.async_block_till_done()
+            self.assertEqual([call["hvac_mode"] for call in self.calls], ["auto"])
+        finally:
+            await async_unload_entry(self.hass, entry)
+            for unsubscribe in listeners:
+                result = unsubscribe()
+                if inspect.isawaitable(result):
+                    await result
 
     async def test_away_resumes_once_without_target_or_duration(self):
         await self._schedule()

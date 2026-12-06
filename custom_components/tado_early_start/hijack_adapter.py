@@ -72,7 +72,7 @@ class Evidence:
     zone_mode: object | None
     held: bool
     quota: bool
-    observed_timer: datetime | None
+    timed_override: bool
     route_ready: bool
 
 
@@ -165,7 +165,7 @@ class HijackRoom:
     def evidence(self, now, boot):
         room = self.registry_entry
         if not room:
-            return Evidence(False, None, None, None, True, False, None, False)
+            return Evidence(False, None, None, None, True, False, False, False)
         rows = self._home_signals(room)
         home = self.tado_presence(now, boot)
         route = self._routing_unambiguous(room)
@@ -178,15 +178,10 @@ class HijackRoom:
             not zone_state or zone_state.state != "auto" or not zone or zone.state != "schedule"
             or (windows and (not window or window.state != "off"))
         )
-        timer = None
-        if zone and zone.attributes.get("override_termination") == "TIMER":
-            timer = stamp(zone.attributes.get("override_expires_at"))
-            seconds = zone.attributes.get("remaining_time_in_seconds")
-            if timer is None and type(seconds) is int and seconds > 0:
-                timer = zone.last_updated + timedelta(seconds=seconds)
+        timed_override = bool(zone and zone.attributes.get("override_termination") == "TIMER")
         return Evidence(
             self.hass.services.has_service(DOMAIN, "set_mode"), home, zone_state, zone, held,
-            self._quota(rows, now, boot, 1), timer, route,
+            self._quota(rows, now, boot, 1), timed_override, route,
         )
 
     async def timed_heat(self, target_c, duration):

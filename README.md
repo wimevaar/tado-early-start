@@ -64,9 +64,9 @@ sensor. Optionally select an outdoor temperature source in the setup form or
 integration options: any temperature sensor or weather entity can be used,
 regardless of provider (for example Buienradar or yr.no). For weather entities,
 the integration reads the standard `temperature` attribute. Choose whether to
-import historical training data and the maximum lookback period (30 days by
-default, up to 90). The query runs in the background and can take a while; it
-does not block Home Assistant startup. The **Historical training** sensor shows
+enable on-demand Recorder import and choose its lookback period (30 days by
+default, up to 90). The query runs in the background after you press **Retrain
+from history**. The **Historical training** sensor shows
 its status and processing progress. All model temperatures are converted to °C
 internally.
 

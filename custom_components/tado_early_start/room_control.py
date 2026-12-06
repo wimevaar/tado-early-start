@@ -191,8 +191,6 @@ class Room:
         state = self.hass.states.get(entity_id) if entity_id else None
         if not state or state.attributes.get("restored"):
             return None
-        if state.domain != "input_boolean" and not reported(state, now, 15, self.started):
-            return None
         if state.domain == "person" and state.state not in ("unknown", "unavailable"):
             return state.state == "home"
         return {"on": True, "off": False, "home": True, "not_home": False}.get(state.state)
@@ -439,7 +437,7 @@ class Room:
             collector.reset()
             return None, None
         until = stamp(self.state.get("warming_until"))
-        warming = until is not None and at <= until and evidence.observed_timer is not None
+        warming = until is not None and at <= until and evidence.timed_override
         if not warming and (climate.state != "auto" or (evidence.supported and evidence.held)):
             collector.reset()
             return None, None
