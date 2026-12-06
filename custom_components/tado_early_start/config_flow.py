@@ -86,8 +86,11 @@ class TadoEarlyStartConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     CONF_CALENDAR_REFRESH_INTERVAL_MINUTES,
                     default=DEFAULT_CALENDAR_REFRESH_INTERVAL_MINUTES,
                 ): vol.All(vol.Coerce(int), vol.Range(min=5, max=360)),
-                vol.Optional(CONF_AUXILIARY_HEATING_ENTITY): selector.EntitySelector(
-                    selector.EntitySelectorConfig(domain=["climate", "switch", "input_boolean"])
+                vol.Optional(CONF_AUXILIARY_HEATING_ENTITY): vol.Any(
+                    None,
+                    selector.EntitySelector(
+                        selector.EntitySelectorConfig(domain=["climate", "switch", "input_boolean"])
+                    ),
                 ),
                 vol.Optional(CONF_DRY_RUN, default=False): selector.BooleanSelector(),
                 vol.Optional(CONF_OUTDOOR_TEMPERATURE_SENSOR): selector.EntitySelector(
@@ -158,8 +161,11 @@ class TadoEarlyStartOptionsFlow(config_entries.OptionsFlow):
                         CONF_AUXILIARY_HEATING_ENTITY,
                         self.config_entry.data.get(CONF_AUXILIARY_HEATING_ENTITY),
                     ),
-                ): selector.EntitySelector(
-                    selector.EntitySelectorConfig(domain=["climate", "switch", "input_boolean"])
+                ): vol.Any(
+                    None,
+                    selector.EntitySelector(
+                        selector.EntitySelectorConfig(domain=["climate", "switch", "input_boolean"])
+                    ),
                 ),
                 vol.Required(
                     CONF_DRY_RUN,
