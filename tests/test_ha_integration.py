@@ -89,7 +89,7 @@ class TestRoomIntegration(unittest.IsolatedAsyncioTestCase):
         self.coordinator.async_set_updated_data = lambda data: setattr(self.coordinator, "data", data)
         self.entry = SimpleNamespace(options={
             "active_control": True, "confirmed_climate_id": climate.id,
-            "operator_gate_entity": "input_boolean.vacation",
+            "operator_gate_entity": "input_boolean.heating_permission",
         }, data={})
         self.store = MemoryStore()
         self.room = Room(self.hass, self.entry, self.coordinator, self.store, {}, {})
@@ -125,7 +125,7 @@ class TestRoomIntegration(unittest.IsolatedAsyncioTestCase):
             "min_temp": native(5), "max_temp": native(25),
             "target_temp_step": native(20.5)-native(20), "temperature": native(18),
         })
-        self.hass.states.async_set("input_boolean.vacation", "off")
+        self.hass.states.async_set("input_boolean.heating_permission", "on")
         self.hass.states.async_set("input_boolean.home_permission", "on")
         self.target = dt_util.utcnow() + timedelta(minutes=5)
 
@@ -149,10 +149,10 @@ class TestRoomIntegration(unittest.IsolatedAsyncioTestCase):
         await self.room.evaluate()
         self.assertEqual(len(self.calls), 1)
 
-    async def test_away_vacation_and_manual_override_veto(self):
+    async def test_away_or_disabled_heating_permission_and_manual_override_veto(self):
         await self._schedule()
         for entity, state, reset in (
-            ("input_boolean.vacation", "on", "off"),
+            ("input_boolean.heating_permission", "off", "on"),
             ("select.presence_mode", "AWAY", "AUTO"),
             ("sensor.zone_mode", "manual", "schedule"),
             ("sensor.api_status", "throttled", "connected"),
@@ -263,7 +263,7 @@ class TestRoomIntegration(unittest.IsolatedAsyncioTestCase):
         )
         old = Store(self.hass, 1, "tado_early_start_setup_away_model_v2")
         fingerprint = sha256(json.dumps([
-            self.registry.async_get("climate.kitchen").id, "sensor.indoor", None, None, None, "input_boolean.vacation",
+            self.registry.async_get("climate.kitchen").id, "sensor.indoor", None, None, None, "input_boolean.heating_permission",
         ]).encode()).hexdigest()[:24]
         await old.async_save({"datasets": {fingerprint: {"samples": [{
             "gap_c": 2, "outdoor_c": None, "minutes": 35, "source": "live",
