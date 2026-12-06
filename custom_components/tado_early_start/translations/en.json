@@ -5,6 +5,11 @@
       "history_retrain": {
         "name": "Retrain from history"
       }
+    },
+    "sensor": {
+      "calendar_last_sync": {
+        "name": "Calendar last sync"
+      }
     }
   },
   "config": {
