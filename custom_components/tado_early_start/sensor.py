@@ -295,7 +295,7 @@ class WarmupModelSensor(CoordinatorEntity[EarlyStartCoordinator], SensorEntity):
             else None
         )
         details["current_temperature_gap_c"] = gap
-        if current_estimate_status == "comfort_history":
+        if current_estimate_status in ("comfort_history", "comfort_trajectory"):
             source = current_estimate_status
         elif details["status"] == "ready":
             source = "weather_regression" if details["model_type"] == "weather_interaction" else "regression"
@@ -308,7 +308,13 @@ class WarmupModelSensor(CoordinatorEntity[EarlyStartCoordinator], SensorEntity):
         details["active_estimator"] = source
         equation = details["fitted_model_equation"]
         explanation = ""
-        if source == "comfort_history":
+        if source == "comfort_trajectory":
+            equation = "ΔT / Δt = a + b × (T_target − T_room)"
+            explanation = (
+                "Leert de stijgsnelheid uit volledige en gedeeltelijke opwarmtrajecten."
+                if is_dutch else "Learns the temperature change from completed and partial warm-ups."
+            )
+        elif source == "comfort_history":
             equation = "P80"
             explanation = (
                 "Het 80e percentiel van waargenomen opwarmtijden tot 0,2 °C onder het setpoint."
