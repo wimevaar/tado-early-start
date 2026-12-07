@@ -35,7 +35,7 @@ class Registry:
     def add(self, entity_id, uid):
         record = SimpleNamespace(
             id=f"ha_{uid}", config_entry_id="home", unique_id=uid, disabled_by=None,
-            platform="tado_hijack", entity_id=entity_id, domain=entity_id.split(".")[0],
+            platform="tado_hijack", entity_id=entity_id, domain=entity_id.split(".")[0], device_id=None,
         )
         self.by_id[entity_id] = record
         return record
@@ -376,7 +376,17 @@ class TestRoomIntegration(unittest.IsolatedAsyncioTestCase):
         beginning = dt_util.utcnow() - timedelta(minutes=30)
         indoor = self.coordinator.temperature_sensor
         climate = self.coordinator.climate_entity
-        events = {indoor: [], climate: []}
+        previous = beginning - timedelta(minutes=5)
+        events = {
+            indoor: [SimpleNamespace(
+                entity_id=indoor, last_updated=previous, state="18",
+                attributes={"unit_of_measurement": "°C"},
+            )],
+            climate: [SimpleNamespace(
+                entity_id=climate, last_updated=previous, state="auto",
+                attributes={"hvac_action": "idle", "temperature": 17, "temperature_unit": "°C"},
+            )],
+        }
         for minutes in range(0, 25, 5):
             at = beginning + timedelta(minutes=minutes)
             events[climate].append(SimpleNamespace(
@@ -400,6 +410,8 @@ class TestRoomIntegration(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(published[0]["samples"][0]["minutes"], 20)
             self.assertEqual(published[0]["samples"][0]["source"], "recorder")
             self.assertEqual(published[0]["samples"][0]["start_temperature_c"], 18)
+            self.assertEqual(published[0]["comfort_cycles"][0]["minutes"], 20)
+            self.assertEqual(published[0]["comfort_cycles"][0]["source"], "recorder")
             execute.side_effect = RuntimeError("Recorder stopped")
             with self.assertLogs("custom_components.tado_early_start.history_training", level="ERROR"):
                 await run_import(self.hass, data, 1)

@@ -21,8 +21,9 @@ from .const import (
     CONF_HISTORY_TRAINING_ENABLED, DOMAIN, HISTORY_TRAINING_VERSION,
     SERVICE_CANCEL, SERVICE_SCHEDULE, UPDATE_INTERVAL_SECONDS,
 )
-from .coordinator import EarlyStartCoordinator
-from .hijack_adapter import number
+from .comfort import ComfortCollector
+from .coordinator import EarlyStartCoordinator, is_auxiliary_heating_active
+from .hijack_adapter import fresh, number
 from .history_training import commit_training
 from .training_data import Collector
 from .room_control import Room, load_records, parse_ready
@@ -115,6 +116,7 @@ async def async_setup_entry(hass, entry):
     dataset = model_data.get("datasets", {}).get(fingerprint, {})
     coordinator.set_training_dataset(dataset)
     live = Collector("live", fingerprint)
+    comfort = ComfortCollector("live")
     now = dt_util.utcnow()
     storage_failed = False
     saved = None
@@ -166,14 +168,39 @@ async def async_setup_entry(hass, entry):
             return
         async with tick_lock:
             await coordinator.async_refresh()
+            if room.closed:
+                return
+            current = coordinator.data or {}
+            now = dt_util.utcnow()
+            climate = hass.states.get(coordinator.climate_entity)
+            indoor = hass.states.get(coordinator.temperature_sensor)
+            action = climate.attributes.get("hvac_action") if climate else None
+            mode = climate.state if climate else None
+            if indoor is None or indoor.attributes.get("restored") or not fresh(indoor.last_reported, now, 10):
+                room_temperature = None
+            else:
+                room_temperature = current.get("current_temperature")
+            aux_id = coordinator.auxiliary_heating_entity
+            power_id = coordinator.heating_power_sensor
+            power = hass.states.get(power_id) if power_id else None
+            sample = comfort.observe(
+                now, room_temperature,
+                current.get("target_temperature") if mode in ("heat", "auto") else None,
+                action == "heating" if action in ("heating", "idle", "off") else None,
+                clean=not aux_id or not is_auxiliary_heating_active(hass.states.get(aux_id)),
+                has_auxiliary=bool(aux_id),
+                demand=coordinator.heating_power_percent(power)
+                if power and fresh(power.last_reported, now, 10) else None,
+            )
             await room.evaluate()
             if room.closed:
                 return
             duration, rate = room.observe_training(live)
             observations = live.take_observations()
-            if duration or rate or observations:
+            if duration or rate or observations or sample:
                 await commit_training(
                     entry_data, [duration] if duration else [], [rate] if rate else [], observations,
+                    comfort_cycles=[sample] if sample else [],
                 )
 
     @callback

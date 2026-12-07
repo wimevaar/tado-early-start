@@ -11,7 +11,8 @@ from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import TemperatureConverter
 
 from .const import CONF_HISTORY_DAYS, DEFAULT_HISTORY_DAYS, HISTORY_TRAINING_VERSION
-from .coordinator import temperature_state_to_c
+from .comfort import ComfortCollector
+from .coordinator import is_auxiliary_heating_active, temperature_state_to_c
 from .training_data import Collector, heating_observation, merge_observations, merge_samples
 
 _LOGGER = logging.getLogger(__name__)
@@ -45,6 +46,8 @@ async def run_import(hass, data, days):
     days = min(90, max(1, int(days)))
     start = end - timedelta(days=days)
     collector = Collector("recorder", data["fingerprint"])
+    comfort = ComfortCollector("recorder")
+    comfort_cycles = []
     seen = set()
     durations, rates, observations = [], [], []
     last = {}
@@ -62,7 +65,7 @@ async def run_import(hass, data, days):
                 (state.last_updated, sources[entity], state)
                 for entity, states in rows.items() if entity in sources for state in states
             ], key=lambda event: (event[0], event[1] == "indoor"))
-            for at, kind, state in events:
+            for index_in_batch, (at, kind, state) in enumerate(events):
                 if kind in last and last[kind][0] >= at:
                     continue
                 seen.add(kind)
@@ -86,6 +89,27 @@ async def run_import(hass, data, days):
                         collector.reset()
                 if kind == "permission" and state.state != "on":
                     collector.reset()
+                end_of_timestamp = (
+                    index_in_batch + 1 == len(events) or events[index_in_batch + 1][0] != at
+                )
+                if at >= start and end_of_timestamp:
+                    climate_state = last.get("climate", (None, None))[1]
+                    indoor_at, indoor_state = last.get("indoor", (None, None))
+                    demand_at, demand_state = last.get("demand", (None, None))
+                    action = climate_state.attributes.get("hvac_action") if climate_state else None
+                    cycle = comfort.observe(
+                        at,
+                        temperature_state_to_c(indoor_state)
+                        if indoor_at is not None and at - indoor_at <= timedelta(hours=1) else None,
+                        _target(hass, climate_state) if climate_state and climate_state.state in ("auto", "heat") else None,
+                        action == "heating" if action in ("heating", "idle", "off") else None,
+                        clean=not ids["aux"] or not is_auxiliary_heating_active(last.get("aux", (None, None))[1]),
+                        has_auxiliary=bool(ids["aux"]),
+                        demand=coordinator.heating_power_percent(demand_state)
+                        if demand_at is not None and at - demand_at <= timedelta(minutes=10) else None,
+                    )
+                    if cycle:
+                        comfort_cycles.append(cycle)
                 if kind != "indoor" or at < start:
                     continue
                 climate_at, climate = last.get("climate", (None, None))
@@ -112,6 +136,7 @@ async def run_import(hass, data, days):
                 if rate:
                     rates.append(rate)
             observations = merge_observations(observations + collector.take_observations())
+            comfort_cycles = merge_samples(comfort_cycles)
             durations = merge_samples(durations)
             rates = merge_samples(rates, hourly=True)
             progress("processing", int(95 * (index + 1) / days), new_samples=len(durations))
@@ -119,7 +144,7 @@ async def run_import(hass, data, days):
         if events_missing(seen, ids):
             progress("unavailable", 0, message="Recorder has no history for a required source.")
             return
-        await commit_training(data, durations, rates, observations, import_complete=True)
+        await commit_training(data, durations, rates, observations, comfort_cycles=comfort_cycles, import_complete=True)
     except asyncio.CancelledError:
         raise
     except Exception:
@@ -145,7 +170,7 @@ def _target(hass, state):
         return None
 
 
-async def commit_training(data, durations, rates, observations=(), *, import_complete=False):
+async def commit_training(data, durations, rates, observations=(), *, comfort_cycles=(), import_complete=False):
     room = data["room"]
     async with data["model_store_lock"]:
         if room.closed:
@@ -165,6 +190,7 @@ async def commit_training(data, durations, rates, observations=(), *, import_com
         dataset = {
             "observations": merge_observations(keep("observations") + list(observations)),
             "samples": merge_samples(keep("samples") + durations),
+            "comfort_cycles": merge_samples(keep("comfort_cycles") + list(comfort_cycles)),
             "rates": merge_samples(keep("rates") + rates, hourly=True),
             "history_training_version": HISTORY_TRAINING_VERSION if import_complete else previous.get("history_training_version", 0),
         }

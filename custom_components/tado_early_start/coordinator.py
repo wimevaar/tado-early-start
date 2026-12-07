@@ -28,6 +28,7 @@ from .const import (
     DOMAIN,
     UPDATE_INTERVAL_SECONDS,
 )
+from .comfort import comfort_hint
 from .regression import WarmupRegression
 from .hijack_adapter import fresh, number, stamp
 
@@ -110,6 +111,7 @@ class EarlyStartCoordinator(DataUpdateCoordinator[dict[str, float | int | str | 
         self._historical_rates: deque[dict[str, float | None]] = deque(maxlen=200)
         self.set_historical_rates(historical_rates or [])
         self.model = WarmupRegression(training_samples)
+        self._comfort_cycles = []
         self._history_progress: dict[str, float | int | str] = {
             "history_training_status": "not_started",
             "history_training_progress": 0,
@@ -305,7 +307,7 @@ class EarlyStartCoordinator(DataUpdateCoordinator[dict[str, float | int | str | 
             field: [sample for sample in dataset.get(field, []) if (
                 (end := stamp(sample.get("ended_at"))) is not None and end >= cutoff
             )]
-            for field in ("samples", "rates")
+            for field in ("samples", "rates", "comfort_cycles")
         }
         live = [sample for sample in samples["rates"] if sample["source"] == "live"]
         self._rates.clear()
@@ -317,6 +319,10 @@ class EarlyStartCoordinator(DataUpdateCoordinator[dict[str, float | int | str | 
             history = []
         self.set_historical_rates(history)
         self.model = WarmupRegression(samples["samples"], self.fallback_minutes_per_degree, samples["rates"])
+        self._comfort_cycles = samples["comfort_cycles"]
+
+    def comfort_preview(self, current, target):
+        return comfort_hint(self._comfort_cycles, current, target)
 
     def set_historical_rates(self, samples: list[dict]) -> None:
         """Replace the historical clean heating-rate observations."""
@@ -400,11 +406,6 @@ class EarlyStartCoordinator(DataUpdateCoordinator[dict[str, float | int | str | 
             if not number(outdoor_temp, -60, 65):
                 outdoor_temp = None
         gap = target - current_temp
-        model_minutes = self.model.start_temperature_prediction(gap, current_temp)
-        if model_minutes is not None:
-            if apply_max_lead:
-                model_minutes = min(self.max_lead_minutes, model_minutes)
-            return round(model_minutes), "start_temperature_regression"
         model_minutes = self.model.predict(gap, outdoor_temp, self.max_lead_minutes)
         if model_minutes is not None:
             source = "weather_regression" if self.model.has_weather_model(outdoor_temp) else "regression"

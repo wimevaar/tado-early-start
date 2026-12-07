@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
@@ -146,6 +146,9 @@ class MinutesToTargetSensor(CoordinatorEntity[EarlyStartCoordinator], SensorEnti
             )
         else:
             estimate_source = "unavailable"
+        shadow = self.coordinator.comfort_preview(current_temp, target)
+        minutes = shadow["comfort_shadow_minutes"]
+        ready = dt_util.parse_datetime(target_start) if isinstance(target_start, str) else None
         return {
             "current_temperature": current_temp,
             "target_temperature": target,
@@ -158,6 +161,11 @@ class MinutesToTargetSensor(CoordinatorEntity[EarlyStartCoordinator], SensorEnti
             "outdoor_temperature": data.get("outdoor_temperature"),
             "regression_training_samples": data.get("training_samples", 0),
             "climate_entity": self.coordinator.climate_entity,
+            **shadow,
+            "comfort_shadow_start": (ready - timedelta(minutes=minutes)).isoformat()
+            if ready is not None and minutes is not None else None,
+            "comfort_shadow_exceeds_maximum": minutes > self.coordinator.max_lead_minutes
+            if minutes is not None else None,
         }
 
 
@@ -286,9 +294,7 @@ class WarmupModelSensor(CoordinatorEntity[EarlyStartCoordinator], SensorEntity):
             else None
         )
         details["current_temperature_gap_c"] = gap
-        if current_estimate_status == "start_temperature_regression":
-            source = current_estimate_status
-        elif details["status"] == "ready":
+        if details["status"] == "ready":
             source = "weather_regression" if details["model_type"] == "weather_interaction" else "regression"
         elif self.coordinator.historical_rate is not None:
             source = "historical_heating_rate"
@@ -299,17 +305,7 @@ class WarmupModelSensor(CoordinatorEntity[EarlyStartCoordinator], SensorEntity):
         details["active_estimator"] = source
         equation = details["fitted_model_equation"]
         explanation = ""
-        if source == "start_temperature_regression":
-            model = self.coordinator.model.start_temperature_diagnostics
-            intercept, gap_factor, start_factor = model["coefficients"]
-            equation = f"y = max(1, {intercept:.3f} + {gap_factor:.3f} × ΔT + {start_factor:.3f} × (T_start − 18))"
-            explanation = (
-                "De schatting gebruikt zowel de starttemperatuur als het verschil met het setpoint."
-                if is_dutch else "The estimate uses the starting temperature and the gap to the setpoint."
-            )
-            details["start_temperature_holdout_mae_minutes"] = model["holdout_mae_minutes"]
-            details["start_temperature_holdout_count"] = model["holdout_count"]
-        elif source in ("regression", "weather_regression") and details["status"] == "ready":
+        if source in ("regression", "weather_regression") and details["status"] == "ready":
             if current_estimate_status == "already_at_temperature":
                 explanation = (
                     "The fitted equation remains shown above; the current Tado target is already reached."

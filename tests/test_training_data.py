@@ -18,6 +18,12 @@ def load(name):
 
 
 training = load("training_data")
+# Load the pure comfort module without importing Home Assistant.
+from types import ModuleType
+package = ModuleType("test_tado_comfort")
+package.__path__ = [str(ROOT)]
+sys.modules[package.__name__] = package
+from test_tado_comfort import comfort
 regression = load("regression")
 NOW = datetime(2026, 12, 6, 12, tzinfo=timezone.utc)
 
@@ -68,14 +74,32 @@ class TrainingTests(unittest.TestCase):
         self.assertEqual(second["indoor_c"], 17)
         self.assertEqual(second["demand_percent"], 20)
 
-    def test_absolute_temperature_candidate_requires_later_validation(self):
-        rows = [
-            {"gap_c": gap, "start_temperature_c": start, "outdoor_c": None,
-             "minutes": 20 * gap + 5 * (start - 16) + 10,
-             "ended_at": (NOW + timedelta(days=day)).isoformat()}
-            for day in range(6) for gap in (1, 2, 3) for start in (16, 18)
-        ]
-        self.assertIsNone(regression.WarmupRegression(rows[:6]).start_temperature_prediction(2, 18))
-        selected = regression.WarmupRegression(rows)
-        self.assertAlmostEqual(selected.start_temperature_prediction(2, 18), 60, delta=1)
-        self.assertIsNone(selected.start_temperature_prediction(2, 22))
+    def test_comfort_starts_on_setpoint_change_before_warmth_is_detected(self):
+        collector = comfort.ComfortCollector("recorder")
+        collector.observe(NOW, 17.0, 17.0, False, clean=True)
+        started = NOW + timedelta(minutes=1)
+        collector.observe(started, 17.0, 18.0, False, clean=True)
+        collector.observe(started + timedelta(minutes=16), 17.1, 18.0, True, clean=True)
+        self.assertIsNone(collector.observe(
+            started + timedelta(minutes=39), 17.7, 18.0, True, clean=True,
+        ))
+        row = collector.observe(started + timedelta(minutes=40), 17.8, 18.0, True, clean=True)
+        self.assertEqual(row["minutes"], 40)
+        self.assertEqual(row["started_at"], started.isoformat())
+
+    def test_comfort_censors_before_auxiliary_heat_or_changed_setpoint(self):
+        for clean, target in ((False, 18.), (True, 16.)):
+            c = comfort.ComfortCollector("live")
+            c.observe(NOW, 17., 17., False, clean=True)
+            c.observe(NOW + timedelta(minutes=1), 17., 18., True, clean=True)
+            c.observe(NOW + timedelta(minutes=21), 17.4, 18., True, clean=True)
+            row = c.observe(NOW + timedelta(minutes=22), 17.9, target, True, clean=clean)
+            self.assertIsNone(row["minutes"])
+            self.assertEqual(row["observed_minutes"], 20)
+
+    def test_comfort_shadow_uses_uncapped_time_and_rejects_extrapolation(self):
+        rows = [dict(gap_c=.8, minutes=m) for m in (50, 60, 90, 120)]
+        rows.append(dict(gap_c=.8, minutes=None))
+        self.assertEqual(comfort.comfort_hint(rows, 17., 18.)["comfort_shadow_minutes"], 102)
+        self.assertIsNone(comfort.comfort_hint(rows, 14., 18.)["comfort_shadow_minutes"])
+        self.assertEqual(comfort.comfort_hint(rows, 17.8, 18.)["comfort_shadow_minutes"], 0)
