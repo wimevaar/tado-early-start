@@ -103,3 +103,15 @@ class TrainingTests(unittest.TestCase):
         self.assertEqual(comfort.comfort_hint(rows, 17., 18.)["comfort_shadow_minutes"], 102)
         self.assertIsNone(comfort.comfort_hint(rows, 14., 18.)["comfort_shadow_minutes"])
         self.assertEqual(comfort.comfort_hint(rows, 17.8, 18.)["comfort_shadow_minutes"], 0)
+
+    def test_eight_incomplete_trajectories_train_temperature_response(self):
+        cycles = [
+            {"minutes": None, "target_c": 19., "trajectory": [(0., 16.9), (30., 17.8), (60., 18.6)]}
+            for _ in range(8)
+        ]
+        self.assertIsNone(comfort.comfort_hint(cycles[:7], 16.9, 19.)["comfort_shadow_minutes"])
+        estimate = comfort.comfort_hint(cycles, 16.9, 19.)
+        self.assertEqual(estimate["comfort_training_trajectories"], 8)
+        self.assertEqual(estimate["comfort_completed_cycles"], 0)
+        self.assertEqual(estimate["comfort_estimator"], "comfort_trajectory")
+        self.assertGreater(estimate["comfort_shadow_minutes"], 60)

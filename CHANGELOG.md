@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.1
+
+- Learn from temperature changes in completed and partial warm-ups. Require eight usable trajectories before using the fitted model, then fall back to the existing estimates when the fit has insufficient support.
+
 ## 0.4.0 · Learning Curve trial
 
 - Learn time to comfort per room from observed Tado starts and Recorder history, including manual heating. Preserve interrupted observations and exclude periods affected by a configured auxiliary heater.

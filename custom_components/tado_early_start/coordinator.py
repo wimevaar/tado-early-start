@@ -402,11 +402,12 @@ class EarlyStartCoordinator(DataUpdateCoordinator[dict[str, float | int | str | 
         if not number(current_temp, -10, 50) or not number(target, 0, 40) or current_temp >= target:
             return 0, "already_at_temperature"
         if self.comfort_trial_enabled:
-            comfort_minutes = self.comfort_preview(current_temp, target)["comfort_shadow_minutes"]
+            preview = self.comfort_preview(current_temp, target)
+            comfort_minutes = preview["comfort_shadow_minutes"]
             if comfort_minutes is not None:
                 if apply_max_lead:
                     comfort_minutes = min(self.max_lead_minutes, comfort_minutes)
-                source = "comfort_history" if comfort_minutes else "already_at_temperature"
+                source = preview.get("comfort_estimator", "comfort_history") if comfort_minutes else "already_at_temperature"
                 return comfort_minutes, source
         if outdoor_temp is None and self.outdoor_temperature_sensor:
             outdoor = self.hass.states.get(self.outdoor_temperature_sensor)
