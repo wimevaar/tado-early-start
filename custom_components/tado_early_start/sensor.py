@@ -286,7 +286,9 @@ class WarmupModelSensor(CoordinatorEntity[EarlyStartCoordinator], SensorEntity):
             else None
         )
         details["current_temperature_gap_c"] = gap
-        if details["status"] == "ready":
+        if current_estimate_status == "start_temperature_regression":
+            source = current_estimate_status
+        elif details["status"] == "ready":
             source = "weather_regression" if details["model_type"] == "weather_interaction" else "regression"
         elif self.coordinator.historical_rate is not None:
             source = "historical_heating_rate"
@@ -297,7 +299,17 @@ class WarmupModelSensor(CoordinatorEntity[EarlyStartCoordinator], SensorEntity):
         details["active_estimator"] = source
         equation = details["fitted_model_equation"]
         explanation = ""
-        if source in ("regression", "weather_regression") and details["status"] == "ready":
+        if source == "start_temperature_regression":
+            model = self.coordinator.model.start_temperature_diagnostics
+            intercept, gap_factor, start_factor = model["coefficients"]
+            equation = f"y = max(1, {intercept:.3f} + {gap_factor:.3f} × ΔT + {start_factor:.3f} × (T_start − 18))"
+            explanation = (
+                "De schatting gebruikt zowel de starttemperatuur als het verschil met het setpoint."
+                if is_dutch else "The estimate uses the starting temperature and the gap to the setpoint."
+            )
+            details["start_temperature_holdout_mae_minutes"] = model["holdout_mae_minutes"]
+            details["start_temperature_holdout_count"] = model["holdout_count"]
+        elif source in ("regression", "weather_regression") and details["status"] == "ready":
             if current_estimate_status == "already_at_temperature":
                 explanation = (
                     "The fitted equation remains shown above; the current Tado target is already reached."

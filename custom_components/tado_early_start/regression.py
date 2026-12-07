@@ -23,6 +23,7 @@ class WarmupRegression:
         self.fallback = fallback
         self.rates = rates or []
         self._validated = None
+        self._start_temperature_fit = None
         for sample in samples or []:
             try:
                 gap = float(sample["gap_c"])
@@ -31,7 +32,7 @@ class WarmupRegression:
                 if 0.3 <= gap <= 20 and 1 <= minutes <= 360:
                     self._append(gap, None if outdoor is None else float(outdoor), minutes)
                     self.samples[-1].update(
-                        {key: sample[key] for key in ("started_at", "ended_at", "source") if key in sample}
+                        {key: sample[key] for key in ("started_at", "ended_at", "source", "start_temperature_c") if key in sample}
                     )
             except (KeyError, TypeError, ValueError):
                 continue
@@ -49,6 +50,7 @@ class WarmupRegression:
 
     def _append(self, gap_c: float, outdoor_c: float | None, minutes: float) -> None:
         self._validated = None
+        self._start_temperature_fit = None
         self.samples.append({
             "gap_c": gap_c, "outdoor_c": outdoor_c if outdoor_c is not None and -60 <= outdoor_c <= 65 else None,
             "minutes": minutes,
@@ -77,6 +79,71 @@ class WarmupRegression:
             for coefficient, feature in zip(model["coefficients"], features)
         ) + model["residual_correction"]
         return max(0.0, estimate)
+
+    def start_temperature_prediction(self, gap, temperature):
+        """Use the richer fit only after validation on later, whole days."""
+        if self._start_temperature_fit is None:
+            self._start_temperature_fit = self._validate_start_temperature() or False
+        model = self._start_temperature_fit
+        if not model or not all(low <= value <= high for value, (low, high) in zip(
+            (gap, temperature), model["ranges"],
+        )):
+            return None
+        return _start_temperature_estimate(model["coefficients"], gap, temperature)
+
+    @property
+    def start_temperature_diagnostics(self):
+        return self._start_temperature_fit or {}
+
+    def _validate_start_temperature(self):
+        rows = [
+            row for row in self.samples
+            if isinstance(row.get("ended_at"), str)
+            and isinstance(row.get("start_temperature_c"), (float, int))
+            and -10 <= row["start_temperature_c"] <= 50
+        ]
+        dates = sorted({row["ended_at"][:10] for row in rows})
+        if len(dates) < 4:
+            return None
+        cutoff = dates[-2]
+        training = [row for row in rows if row["ended_at"][:10] < cutoff]
+        testing = [row for row in rows if row["ended_at"][:10] >= cutoff]
+        if len(training) < 8 or len(testing) < 4:
+            return None
+        ranges = _start_temperature_ranges(training)
+        if ranges[1][1] - ranges[1][0] < 1:
+            return None
+        fitted = _robust_start_temperature_fit(training)
+        baseline = WarmupRegression(
+            training, self.fallback,
+            [rate for rate in self.rates if rate["ended_at"][:10] < cutoff],
+        )
+        if fitted is None:
+            return None
+        errors, reference, late, reference_late = [], [], [], []
+        for row in testing:
+            gap, start, actual = row["gap_c"], row["start_temperature_c"], row["minutes"]
+            known_rates = [rate["rate_c_per_minute"] for rate in baseline.rates]
+            simple = baseline.predict(gap, row["outdoor_c"])
+            if simple is None:
+                simple = gap / median(known_rates) if len(known_rates) >= 3 else gap * self.fallback
+            prediction = simple
+            if all(low <= value <= high for value, (low, high) in zip((gap, start), ranges)):
+                prediction = _start_temperature_estimate(fitted, gap, start)
+            errors.append(abs(actual - prediction))
+            reference.append(abs(actual - simple))
+            late.append(max(0, actual - prediction))
+            reference_late.append(max(0, actual - simple))
+        if not sum(reference) or sum(errors) > 0.9 * sum(reference) or sum(late) > sum(reference_late):
+            return None
+        final = _robust_start_temperature_fit(rows)
+        if final is None:
+            return None
+        return {
+            "coefficients": final, "ranges": _start_temperature_ranges(rows),
+            "holdout_mae_minutes": sum(errors) / len(errors),
+            "holdout_count": len(errors),
+        }
 
     def describe_model(
         self, outdoor_c: float | None, max_minutes: int, language: str = "en"
@@ -454,3 +521,36 @@ def _ridge_fit(rows: list[list[float]], targets: list[float]) -> list[float] | N
                 for value, pivot_value in zip(matrix[row], matrix[pivot])
             ]
     return [matrix[index][width] for index in range(width)]
+
+
+def _start_temperature_ranges(rows):
+    return [(min(row[key] for row in rows), max(row[key] for row in rows))
+            for key in ("gap_c", "start_temperature_c")]
+
+
+def _start_temperature_estimate(coefficients, gap, temperature):
+    return max(1.0, sum(coefficient * feature for coefficient, feature in zip(
+        coefficients, (1.0, gap, temperature - 18.0),
+    )))
+
+
+def _robust_start_temperature_fit(samples):
+    features = [[1.0, row["gap_c"], row["start_temperature_c"] - 18.0] for row in samples]
+    targets = [row["minutes"] for row in samples]
+    coefficients = _ridge_fit(features, targets)
+    if coefficients is None:
+        return None
+    for _ in range(3):
+        errors = [target - _start_temperature_estimate(coefficients, row[1], row[2] + 18.0)
+                  for row, target in zip(features, targets)]
+        center = median(errors)
+        scale = max(2.0, 1.4826 * median(abs(error - center) for error in errors))
+        weights = [min(1.0, 1.5 * scale / max(0.001, abs(error - center))) ** 0.5
+                   for error in errors]
+        coefficients = _ridge_fit(
+            [[weight * value for value in row] for row, weight in zip(features, weights)],
+            [weight * target for weight, target in zip(weights, targets)],
+        )
+        if coefficients is None:
+            return None
+    return coefficients if coefficients[1] >= 0 else None

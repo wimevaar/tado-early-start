@@ -2,6 +2,7 @@
 import importlib.util
 import sys
 import unittest
+from types import SimpleNamespace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -47,3 +48,34 @@ class TrainingTests(unittest.TestCase):
         selected = regression.WarmupRegression(rows)
         self.assertAlmostEqual(selected.predict(2, None), 40, delta=5)
         self.assertIsNone(selected.predict(7, None))
+
+    def test_manual_heat_and_schedule_use_same_observation_gate(self):
+        for mode in ("heat", "auto"):
+            self.assertTrue(training.heating_observation(SimpleNamespace(
+                state=mode, attributes={"hvac_action": "heating"},
+            )))
+        self.assertFalse(training.heating_observation(SimpleNamespace(
+            state="heat", attributes={"hvac_action": "idle"},
+        )))
+
+    def test_partial_warmup_keeps_the_start_temperature(self):
+        collector = training.Collector("live", "room")
+        collector.observe(NOW, 17.0, 19.0, None, True, demand=17)
+        collector.observe(NOW + timedelta(minutes=5), 17.0, 19.0, None, True, demand=20)
+        collector.reset()
+        first, second = collector.take_observations()
+        self.assertEqual(first["started_at"], second["started_at"])
+        self.assertEqual(second["indoor_c"], 17)
+        self.assertEqual(second["demand_percent"], 20)
+
+    def test_absolute_temperature_candidate_requires_later_validation(self):
+        rows = [
+            {"gap_c": gap, "start_temperature_c": start, "outdoor_c": None,
+             "minutes": 20 * gap + 5 * (start - 16) + 10,
+             "ended_at": (NOW + timedelta(days=day)).isoformat()}
+            for day in range(6) for gap in (1, 2, 3) for start in (16, 18)
+        ]
+        self.assertIsNone(regression.WarmupRegression(rows[:6]).start_temperature_prediction(2, 18))
+        selected = regression.WarmupRegression(rows)
+        self.assertAlmostEqual(selected.start_temperature_prediction(2, 18), 60, delta=1)
+        self.assertIsNone(selected.start_temperature_prediction(2, 22))

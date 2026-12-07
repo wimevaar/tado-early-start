@@ -366,6 +366,7 @@ class TestRoomIntegration(unittest.IsolatedAsyncioTestCase):
 
     async def test_recorder_publish_is_atomic_and_failed_import_keeps_previous_model(self):
         self.hass.config.components.add("recorder")
+        self.coordinator.heating_power_sensor = None
         self.coordinator.outdoor_temperature_sensor = None
         self.coordinator.auxiliary_heating_entity = None
         self.coordinator.set_history_progress = lambda *args, **kwargs: None
@@ -379,7 +380,7 @@ class TestRoomIntegration(unittest.IsolatedAsyncioTestCase):
         for minutes in range(0, 25, 5):
             at = beginning + timedelta(minutes=minutes)
             events[climate].append(SimpleNamespace(
-                entity_id=climate, last_updated=at, state="auto",
+                entity_id=climate, last_updated=at, state="heat",
                 attributes={"hvac_action": "heating", "temperature": 20, "temperature_unit": "°C"},
             ))
             events[indoor].append(SimpleNamespace(
@@ -398,6 +399,7 @@ class TestRoomIntegration(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(published), 1)
             self.assertEqual(published[0]["samples"][0]["minutes"], 20)
             self.assertEqual(published[0]["samples"][0]["source"], "recorder")
+            self.assertEqual(published[0]["samples"][0]["start_temperature_c"], 18)
             execute.side_effect = RuntimeError("Recorder stopped")
             with self.assertLogs("custom_components.tado_early_start.history_training", level="ERROR"):
                 await run_import(self.hass, data, 1)

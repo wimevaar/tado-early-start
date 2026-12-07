@@ -91,6 +91,17 @@ async def async_setup_entry(hass, entry):
     confirmed_id = entry.options.get("confirmed_climate_id")
     if confirmed_id and (binding := registry.async_get(confirmed_id)):
         coordinator.climate_entity = binding.entity_id
+    coordinator.heating_power_sensor = None
+    if zone := registry.async_get(coordinator.climate_entity):
+        if zone.device_id:
+            power = [
+                entity.entity_id for entity in er.async_entries_for_device(registry, zone.device_id)
+                if entity.domain == "sensor" and entity.platform == zone.platform
+                and entity.config_entry_id == zone.config_entry_id and not entity.disabled_by
+                and "heating_power" in entity.unique_id
+            ]
+            if len(power) == 1:
+                coordinator.heating_power_sensor = power[0]
     sources = []
     for entity_id in (
         coordinator.climate_entity, coordinator.temperature_sensor,
@@ -159,8 +170,11 @@ async def async_setup_entry(hass, entry):
             if room.closed:
                 return
             duration, rate = room.observe_training(live)
-            if duration or rate:
-                await commit_training(entry_data, [duration] if duration else [], [rate] if rate else [])
+            observations = live.take_observations()
+            if duration or rate or observations:
+                await commit_training(
+                    entry_data, [duration] if duration else [], [rate] if rate else [], observations,
+                )
 
     @callback
     def queue_refresh(event):

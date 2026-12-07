@@ -126,6 +126,18 @@ class EarlyStartCoordinator(DataUpdateCoordinator[dict[str, float | int | str | 
             update_interval=timedelta(seconds=UPDATE_INTERVAL_SECONDS),
         )
 
+    heating_power_sensor: str | None = None
+
+    @staticmethod
+    def heating_power_percent(state) -> float | None:
+        if state is None or state.attributes.get("unit_of_measurement") != "%":
+            return None
+        try:
+            value = float(state.state)
+        except (TypeError, ValueError):
+            return None
+        return value if number(value, 0, 100) else None
+
     async def _async_update_data(self) -> dict[str, float | int | str | None]:
         """Sample current room temperature and learn a rate while heat is requested."""
         now = dt_util.utcnow()
@@ -388,6 +400,11 @@ class EarlyStartCoordinator(DataUpdateCoordinator[dict[str, float | int | str | 
             if not number(outdoor_temp, -60, 65):
                 outdoor_temp = None
         gap = target - current_temp
+        model_minutes = self.model.start_temperature_prediction(gap, current_temp)
+        if model_minutes is not None:
+            if apply_max_lead:
+                model_minutes = min(self.max_lead_minutes, model_minutes)
+            return round(model_minutes), "start_temperature_regression"
         model_minutes = self.model.predict(gap, outdoor_temp, self.max_lead_minutes)
         if model_minutes is not None:
             source = "weather_regression" if self.model.has_weather_model(outdoor_temp) else "regression"

@@ -13,6 +13,7 @@ from .const import CONF_DRY_RUN
 from .coordinator import temperature_state_to_c
 from .hijack_adapter import HijackRoom, fresh, number, reported, stamp
 from .room_runtime import select_opportunity, timer_minutes
+from .training_data import heating_observation
 
 _TERMINAL = {"cancelled", "expired", "sent", "skipped", "interrupted"}
 
@@ -95,7 +96,6 @@ class Room:
         self.native_calendar_id = None
         self.native_rises = set()
         self.calendar_revision = None
-        self.training_scope = None
 
     def option(self, key, default=None):
         return self.entry.options.get(key, self.entry.data.get(key, default))
@@ -424,9 +424,8 @@ class Room:
         if (
             not fresh(at, now, 10) or at < self.started
             or sensor.attributes.get("restored")
-            or not climate or not fresh(getattr(climate, "last_reported", None), now, 10)
-            or climate.state not in ("auto", "heat")
-            or climate.attributes.get("hvac_action") != "heating"
+            or not heating_observation(climate)
+            or not fresh(getattr(climate, "last_reported", None), now, 10)
             or data.get("auxiliary_learning_blocked")
             or (
                 self.option("operator_gate_entity")
@@ -435,23 +434,16 @@ class Room:
         ):
             collector.reset()
             return None, None
-        evidence = self.adapter.evidence(now, self.started)
-        if self._presence(evidence, now) is False:
-            collector.reset()
-            return None, None
-        until = stamp(self.state.get("warming_until"))
-        warming = until is not None and at <= until and evidence.timed_override
-        if not warming and (climate.state != "auto" or (evidence.supported and evidence.held)):
-            collector.reset()
-            return None, None
-        scope = until.isoformat() if warming else "schedule"
-        target = data.get("target_temperature")
-        if scope != self.training_scope:
-            collector.reset()
-            self.training_scope = scope
+        power = self.hass.states.get(self.coordinator.heating_power_sensor) if self.coordinator.heating_power_sensor else None
+        power_at = getattr(power, "last_reported", None)
+        demand = (
+            self.coordinator.heating_power_percent(power)
+            if power_at is not None and power_at <= at and fresh(power_at, at, 10)
+            else None
+        )
         return collector.observe(
-            at, data.get("current_temperature"), target,
-            data.get("outdoor_temperature"), True,
+            at, data.get("current_temperature"), data.get("target_temperature"),
+            data.get("outdoor_temperature"), True, demand=demand,
         )
 
     async def close(self):
