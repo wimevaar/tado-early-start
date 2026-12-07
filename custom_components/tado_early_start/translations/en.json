@@ -114,6 +114,7 @@
           "history_days": "Maximum Recorder lookback (days)",
           "operator_gate_entity": "Heating permission switch (on = heating allowed)",
           "active_control": "Allow Early Start to automatically start Tado heating",
+          "comfort_trial": "Use the new comfort estimate for this room",
           "enable_plan_refresh": "Enable automatic plan refresh",
           "presence_entity": "Fallback presence entity",
           "away_action": "When becoming Away during warm-up"
@@ -131,6 +132,7 @@
           "history_training_enabled": "Learn from clean temperature rises in the selected Recorder period, even when the room did not reach its setpoint. While enabled, use the room's Retrain from history button to import this period again. Turning this off skips historical imports; live training remains available.",
           "history_days": "Maximum lookback window. Only Recorder data actually retained within this period is imported. No usable history means no historical samples; live training can still begin later.",
           "active_control": "Allows a timed heating request to the selected Tado climate entity. The maximum preheat time limits how early it may start, and the Away action applies if you leave. With this option off, Early Start still calculates proposals and collects training data. This setting does not switch an auxiliary heater.",
+          "comfort_trial": "For the trial, use previous warm-up times to 0.2 °C below target when the available observations support the estimate. The existing estimate is used when room history is insufficient. The automatic heating permission and maximum preheat time still apply.",
           "presence_entity": "Used when tado presence is unavailable. Home or on means present.",
           "operator_gate_entity": "Heating and training are allowed only while this entity is on. Off or unavailable state blocks both; automatic heating also requires a fresh state."
         }

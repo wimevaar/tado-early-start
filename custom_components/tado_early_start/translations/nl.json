@@ -114,6 +114,7 @@
           "history_days": "Maximale Recorder-terugkijkperiode (dagen)",
           "operator_gate_entity": "Verwarmingsvrijgave (aan = verwarmen toegestaan)",
           "active_control": "Early Start mag Tado automatisch laten voorverwarmen",
+          "comfort_trial": "Gebruik de nieuwe comfortschatting voor deze kamer",
           "enable_plan_refresh": "Automatisch weekplan verversen",
           "presence_entity": "Alternatieve aanwezigheidsentiteit",
           "away_action": "Bij vertrek tijdens opwarming"
@@ -131,6 +132,7 @@
           "history_training_enabled": "Leer van schone temperatuurstijgingen in de gekozen Recorder-periode, ook als de kamer de setpoint niet haalt. Zolang dit aanstaat kun je met Opnieuw trainen uit historie de periode opnieuw importeren. Zet dit uit om historische import over te slaan; live training blijft beschikbaar.",
           "history_days": "Maximale terugkijkperiode. Alleen Recorder-data die in deze periode werkelijk bewaard is, wordt geïmporteerd. Zonder bruikbare historie zijn er geen historische voorbeelden; live training kan later wel beginnen.",
           "active_control": "Geeft Early Start toestemming om de gekozen Tado-zone tijdelijk te laten verwarmen. De maximale opwarmtijd begrenst hoe vroeg de zone mag starten. Bij vertrek geldt de ingestelde vertrekactie. Met deze optie uit blijven voorstellen en trainingsgegevens beschikbaar. Deze optie schakelt geen bijverwarming.",
+          "comfort_trial": "Gebruik tijdens de proef eerdere opwarmtijden tot 0,2 °C onder het doel wanneer er voldoende vergelijkbare waarnemingen zijn. Bij onvoldoende historie gebruikt Early Start de bestaande schatting. De toestemming voor automatisch verwarmen en de maximale voorverwarmtijd blijven gelden.",
           "presence_entity": "Gebruikt wanneer tado-aanwezigheid onbekend is. Home of aan betekent thuis.",
           "operator_gate_entity": "Verwarmen en trainen mag alleen als deze entiteit aan staat. Uit of niet beschikbaar blokkeert beide; automatische verwarming vereist ook een actuele status."
         }

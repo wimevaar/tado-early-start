@@ -19,6 +19,7 @@ from .const import (
     CONF_AUXILIARY_HEATING_ENTITY,
     CONF_CALENDAR_ENTITY,
     CONF_CLIMATE_ENTITY,
+    CONF_COMFORT_TRIAL,
     CONF_FALLBACK_MINUTES_PER_DEGREE,
     CONF_MAX_LEAD_MINUTES,
     CONF_OUTDOOR_TEMPERATURE_SENSOR,
@@ -105,6 +106,7 @@ class EarlyStartCoordinator(DataUpdateCoordinator[dict[str, float | int | str | 
         self.max_lead_minutes = int(
             entry.options.get(CONF_MAX_LEAD_MINUTES, DEFAULT_MAX_LEAD_MINUTES)
         )
+        self.comfort_trial_enabled = bool(entry.options.get(CONF_COMFORT_TRIAL, False))
         self._previous: tuple[datetime, float] | None = None
         self._auxiliary_off_since: datetime | None = None
         self._rates: deque[tuple[datetime, float]] = deque(maxlen=60)
@@ -399,6 +401,13 @@ class EarlyStartCoordinator(DataUpdateCoordinator[dict[str, float | int | str | 
                 current_temp = None
         if not number(current_temp, -10, 50) or not number(target, 0, 40) or current_temp >= target:
             return 0, "already_at_temperature"
+        if self.comfort_trial_enabled:
+            comfort_minutes = self.comfort_preview(current_temp, target)["comfort_shadow_minutes"]
+            if comfort_minutes is not None:
+                if apply_max_lead:
+                    comfort_minutes = min(self.max_lead_minutes, comfort_minutes)
+                source = "comfort_history" if comfort_minutes else "already_at_temperature"
+                return comfort_minutes, source
         if outdoor_temp is None and self.outdoor_temperature_sensor:
             outdoor = self.hass.states.get(self.outdoor_temperature_sensor)
             if fresh(getattr(outdoor, "last_reported", None), dt_util.utcnow(), 60):

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0 · Learning Curve trial
+
+- Learn time to comfort per room from observed Tado starts and Recorder history, including manual heating. Preserve interrupted observations and exclude periods affected by a configured auxiliary heater.
+- Preview uncapped comfort lead times based on the 80th percentile of earlier observed warm-ups. Enable the trial in a room's options to use the estimate for real starts. Unsupported temperature gaps and insufficient room history use the existing estimator.
+- Keep the trial off by default. Existing start permissions, the maximum preheat time, presence checks and timed Tado requests still apply.
+- Clarify in Dutch and English that automatic timed heating grants permission to send a Tado request. Proposal calculation and learning remain available when that control is off.
+
 ## 0.3.0.2
 
 - Treat the configured heating-permission switch as an allow signal: on permits automatic heating and training; off or unknown blocks both.

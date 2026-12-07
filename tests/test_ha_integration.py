@@ -245,6 +245,21 @@ class TestRoomIntegration(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await async_setup_entry(self.hass, entry))
         room = self.hass.data["tado_early_start"]["entries"][entry.entry_id]["room"]
         self.assertFalse(room.option("active_control", False))
+        coordinator = room.coordinator
+        coordinator.set_training_dataset({"comfort_cycles": [
+            {"source": "recorder", "ended_at": dt_util.utcnow().isoformat(),
+             "gap_c": .8, "minutes": duration}
+            for duration in (50, 60, 90, 120)
+        ]})
+        self.assertEqual(coordinator.estimate_minutes(18, current_temp=17), (12, "fallback"))
+        coordinator.comfort_trial_enabled = True
+        self.assertEqual(coordinator.estimate_minutes(18, current_temp=17), (60, "comfort_history"))
+        self.assertEqual(
+            coordinator.estimate_minutes(18, current_temp=17, apply_max_lead=False),
+            (102, "comfort_history"),
+        )
+        self.assertEqual(coordinator.estimate_minutes(18, current_temp=14), (48, "fallback"))
+        self.assertEqual(coordinator.estimate_minutes(18, current_temp=17.8), (0, "already_at_temperature"))
         self.assertTrue(await async_unload_entry(self.hass, entry))
         for unsubscribe in listeners:
             result = unsubscribe()

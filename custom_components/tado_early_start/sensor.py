@@ -162,6 +162,7 @@ class MinutesToTargetSensor(CoordinatorEntity[EarlyStartCoordinator], SensorEnti
             "regression_training_samples": data.get("training_samples", 0),
             "climate_entity": self.coordinator.climate_entity,
             **shadow,
+            "comfort_trial_enabled": self.coordinator.comfort_trial_enabled,
             "comfort_shadow_start": (ready - timedelta(minutes=minutes)).isoformat()
             if ready is not None and minutes is not None else None,
             "comfort_shadow_exceeds_maximum": minutes > self.coordinator.max_lead_minutes
@@ -294,7 +295,9 @@ class WarmupModelSensor(CoordinatorEntity[EarlyStartCoordinator], SensorEntity):
             else None
         )
         details["current_temperature_gap_c"] = gap
-        if details["status"] == "ready":
+        if current_estimate_status == "comfort_history":
+            source = current_estimate_status
+        elif details["status"] == "ready":
             source = "weather_regression" if details["model_type"] == "weather_interaction" else "regression"
         elif self.coordinator.historical_rate is not None:
             source = "historical_heating_rate"
@@ -305,7 +308,13 @@ class WarmupModelSensor(CoordinatorEntity[EarlyStartCoordinator], SensorEntity):
         details["active_estimator"] = source
         equation = details["fitted_model_equation"]
         explanation = ""
-        if source in ("regression", "weather_regression") and details["status"] == "ready":
+        if source == "comfort_history":
+            equation = "P80"
+            explanation = (
+                "Het 80e percentiel van waargenomen opwarmtijden tot 0,2 °C onder het setpoint."
+                if is_dutch else "The 80th percentile of observed warm-up times to 0.2 °C below setpoint."
+            )
+        elif source in ("regression", "weather_regression") and details["status"] == "ready":
             if current_estimate_status == "already_at_temperature":
                 explanation = (
                     "The fitted equation remains shown above; the current Tado target is already reached."

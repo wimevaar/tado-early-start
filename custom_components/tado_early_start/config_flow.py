@@ -16,6 +16,7 @@ from .const import (
     CONF_CALENDAR_REFRESH_INTERVAL_MINUTES,
     CONF_AUXILIARY_HEATING_ENTITY,
     CONF_DRY_RUN,
+    CONF_COMFORT_TRIAL,
     CONF_FALLBACK_MINUTES_PER_DEGREE,
     CONF_HISTORY_DAYS,
     CONF_HISTORY_TRAINING_ENABLED,
@@ -154,6 +155,9 @@ class TadoEarlyStartOptionsFlow(config_entries.OptionsFlow):
                     selector.BooleanSelector(),
                 vol.Optional("active_control", default=self.config_entry.options.get("active_control", False)):
                     selector.BooleanSelector(),
+                vol.Optional(
+                    CONF_COMFORT_TRIAL, default=self.config_entry.options.get(CONF_COMFORT_TRIAL, False)
+                ): selector.BooleanSelector(),
                 vol.Optional("presence_entity"): _presence_selector(),
                 vol.Optional("away_action", default=self.config_entry.options.get("away_action", self.config_entry.data.get("away_action", "resume"))): _away_selector(),
                 vol.Optional("operator_gate_entity"):
