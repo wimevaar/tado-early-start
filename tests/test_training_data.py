@@ -115,3 +115,11 @@ class TrainingTests(unittest.TestCase):
         self.assertEqual(estimate["comfort_completed_cycles"], 0)
         self.assertEqual(estimate["comfort_estimator"], "comfort_trajectory")
         self.assertGreater(estimate["comfort_shadow_minutes"], 60)
+
+    def test_completed_and_partial_trajectories_share_the_training_threshold(self):
+        partial = {"minutes": None, "target_c": 19., "trajectory": [(0., 16.9), (60., 18.6)]}
+        complete = {"minutes": 75., "target_c": 19., "trajectory": [(0., 16.9), (75., 18.8)]}
+        estimate = comfort.comfort_hint([partial]*5 + [complete]*3, 16.9, 19.)
+        self.assertEqual(estimate["comfort_training_trajectories"], 8)
+        self.assertEqual(estimate["comfort_completed_cycles"], 3)
+        self.assertEqual(estimate["comfort_estimator"], "comfort_trajectory")
