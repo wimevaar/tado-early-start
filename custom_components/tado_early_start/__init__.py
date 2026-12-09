@@ -23,9 +23,10 @@ from .const import (
 )
 from .comfort import ComfortCollector
 from .coordinator import EarlyStartCoordinator, is_auxiliary_heating_active
+from .coordinator import temperature_state_to_c
+from .cycle_data import CycleCollector, auxiliary_state, demand_state
 from .hijack_adapter import fresh, number
 from .history_training import commit_training
-from .training_data import Collector
 from .room_control import Room, load_records, parse_ready
 
 _LOGGER = logging.getLogger(__name__)
@@ -115,7 +116,8 @@ async def async_setup_entry(hass, entry):
     fingerprint = sha256(json.dumps(sources).encode()).hexdigest()[:24]
     dataset = model_data.get("datasets", {}).get(fingerprint, {})
     coordinator.set_training_dataset(dataset)
-    live = Collector("live", fingerprint)
+    live = CycleCollector("live", fingerprint, bool(coordinator.auxiliary_heating_entity))
+    last_live_measurement = None
     comfort = ComfortCollector("live")
     now = dt_util.utcnow()
     storage_failed = False
@@ -164,6 +166,7 @@ async def async_setup_entry(hass, entry):
     tick_lock = asyncio.Lock()
 
     async def tick(_now=None):
+        nonlocal last_live_measurement
         if tick_lock.locked() or room.closed:
             return
         async with tick_lock:
@@ -183,6 +186,32 @@ async def async_setup_entry(hass, entry):
             aux_id = coordinator.auxiliary_heating_entity
             power_id = coordinator.heating_power_sensor
             power = hass.states.get(power_id) if power_id else None
+            power_at = getattr(power, "last_reported", None)
+            percent = coordinator.heating_power_percent(power) if power else None
+            if power_at is not None and not fresh(power_at, now, 10):
+                percent = None
+            demand = demand_state(percent, mode, action)
+            aux_id = coordinator.auxiliary_heating_entity
+            aux = hass.states.get(aux_id) if aux_id else None
+            aux_clean = auxiliary_state(
+                aux_id, aux.state if aux else None,
+                aux.attributes.get("hvac_action") if aux else None,
+            )
+            indoor_at = getattr(indoor, "last_reported", None)
+            measurement_id = (indoor_at, indoor.state if indoor else None)
+            measured = bool(
+                indoor and indoor_at and not indoor.attributes.get("restored")
+                and measurement_id != last_live_measurement
+            )
+            if measured:
+                last_live_measurement = measurement_id
+            live.update(
+                indoor_at if measured else now,
+                temperature_state_to_c(indoor) if measured else None,
+                current.get("target_temperature") if mode in ("heat", "auto") else None,
+                current.get("outdoor_temperature"), demand, aux_clean,
+                measured=measured, demand_percent=percent, hvac_action=action,
+            )
             sample = comfort.observe(
                 now, room_temperature,
                 current.get("target_temperature") if mode in ("heat", "auto") else None,
@@ -195,11 +224,13 @@ async def async_setup_entry(hass, entry):
             await room.evaluate()
             if room.closed:
                 return
-            duration, rate = room.observe_training(live)
-            observations = live.take_observations()
-            if duration or rate or observations or sample:
+            observations, live.observations = live.observations, []
+            durations, live.durations = live.durations, []
+            rates, live.rates = live.rates, []
+            cycles, live.cycles = live.cycles, []
+            if durations or rates or observations or cycles or sample:
                 await commit_training(
-                    entry_data, [duration] if duration else [], [rate] if rate else [], observations,
+                    entry_data, durations, rates, observations, cycles=cycles,
                     comfort_cycles=[sample] if sample else [],
                 )
 

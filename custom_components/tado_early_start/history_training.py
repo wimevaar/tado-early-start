@@ -170,7 +170,7 @@ def _target(hass, state):
         return None
 
 
-async def commit_training(data, durations, rates, observations=(), *, comfort_cycles=(), import_complete=False):
+async def commit_training(data, durations, rates, observations=(), *, cycles=(), comfort_cycles=(), import_complete=False):
     room = data["room"]
     async with data["model_store_lock"]:
         if room.closed:
@@ -184,6 +184,7 @@ async def commit_training(data, durations, rates, observations=(), *, comfort_cy
 
         dataset = {**previous,
             "observations": merge_observations(keep("observations") + list(observations)),
+            "cycles": merge_samples(keep("cycles") + list(cycles)),
             "samples": merge_samples(keep("samples") + durations),
             "comfort_cycles": merge_samples(keep("comfort_cycles") + list(comfort_cycles)),
             "rates": merge_samples(keep("rates") + rates, hourly=True),
