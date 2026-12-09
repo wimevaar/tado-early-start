@@ -269,7 +269,9 @@ def _eligible(dataset):
 
 
 def _restore_model(snapshot, fallback):
-    model = WarmupRegression(snapshot.get("samples"), fallback, snapshot.get("validation_rates"))
+    model = WarmupRegression(
+        snapshot.get("samples"), snapshot.get("validation_fallback", fallback), snapshot.get("validation_rates"),
+    )
     model.validate()
     return model
 
@@ -303,7 +305,7 @@ def _train(dataset, fallback, previous, trigger, *, initialize=False):
             sources = {row["source"] for row in published_rates}
             published_rates.extend(row for row in old_rates if row["source"] not in sources)
             if regression_ready:
-                snapshot.update(samples=durations, validation_rates=rates)
+                snapshot.update(samples=durations, validation_rates=rates, validation_fallback=fallback)
             else:
                 candidate = None
             if regression_ready or published_rates != old_rates:
@@ -376,8 +378,15 @@ def _reconcile_open(dataset):
         }
 
 
-def _prepare_commit(previous, durations, rates, observations, cycles, comfort_cycles,
-                    live_open, recorder_open, import_complete, fallback):
+def _prepare_commit(previous, durations, rates, observations, cycles, comfort_cycles, live_closures,
+                    live_open, recorder_open, import_complete, fallback, fingerprint):
+    if live_closures:
+        collector = CycleCollector("live", fingerprint)
+        for closure in live_closures:
+            collector.derive_closed_cycle(*closure)
+        cycles.extend(collector.cycles)
+        durations.extend(collector.durations)
+        rates.extend(collector.rates)
     dataset = dict(previous)
     if observations:
         dataset["observations"] = merge_observations(previous.get("observations", []) + observations)
@@ -412,7 +421,8 @@ def _prepare_commit(previous, durations, rates, observations, cycles, comfort_cy
 
 
 async def commit_training(data, durations, rates, observations=(), *, cycles=(), comfort_cycles=(),
-                          live_open=_UNCHANGED, recorder_open=_UNCHANGED, import_complete=False):
+                          live_closures=(), live_open=_UNCHANGED, recorder_open=_UNCHANGED,
+                          import_complete=False):
     room = data["room"]
     coordinator = room.coordinator
     async with data["model_store_lock"]:
@@ -424,8 +434,8 @@ async def commit_training(data, durations, rates, observations=(), *, cycles=(),
         previous = datasets.get(profile, {})
         dataset, candidate, diagnostics = await coordinator.hass.async_add_executor_job(
             _prepare_commit, previous, list(durations), list(rates), list(observations),
-            list(cycles), list(comfort_cycles), live_open, recorder_open, import_complete,
-            coordinator.fallback_minutes_per_degree,
+            list(cycles), list(comfort_cycles), list(live_closures), live_open, recorder_open, import_complete,
+            coordinator.fallback_minutes_per_degree, profile,
         )
         datasets[profile] = dataset
         payload = {**model_data, "datasets": datasets}

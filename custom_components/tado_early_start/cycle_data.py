@@ -44,11 +44,14 @@ def auxiliary_state(entity_id, state, action=None):
 class CycleCollector:
     """Consume time-ordered states; observations are only explicit measurements."""
 
-    def __init__(self, source, fingerprint, has_auxiliary=False, observation_source=None):
+    def __init__(self, source, fingerprint, has_auxiliary=False, observation_source=None,
+                 *, defer_derivation=False):
         self.source = source
         self.fingerprint = fingerprint
         self.observation_source = observation_source
         self.has_auxiliary = has_auxiliary
+        self.defer_derivation = defer_derivation
+        self.pending_derivations = []
         self.aux_off_since = None
         self.current = None
         self.pending_zero = None
@@ -205,12 +208,21 @@ class CycleCollector:
 
     def _close(self, end, reason, flags=()):
         cycle = self.current
-        start = cycle["start"]
+        closed = cycle["start"], end, reason, flags, cycle["observations"]
+        self.current = None
+        self.pending_zero = None
+        if self.defer_derivation:
+            self.pending_derivations.append(closed)
+        else:
+            self.derive_closed_cycle(*closed)
+
+    def derive_closed_cycle(self, start, end, reason, flags, observations):
+        """Generate labels and metadata from a sealed list of measurements."""
         end_text = end.isoformat()
-        points = [row for row in cycle["observations"] if row["ended_at"] <= end_text]
+        points = [row for row in observations if row["ended_at"] <= end_text]
         rejections = self._derive(points, start.isoformat())
-        if len(points) < len(cycle["observations"]):
-            rejections["trailing_zero_demand"] = len(cycle["observations"]) - len(points)
+        if len(points) < len(observations):
+            rejections["trailing_zero_demand"] = len(observations) - len(points)
         trusted = [point for point in points if not point["quality_flags"]]
         delta = (trusted[-1]["indoor_c"] - trusted[0]["indoor_c"]) if len(trusted) > 1 else None
         observed_minutes = (
@@ -228,8 +240,6 @@ class CycleCollector:
             if observed_minutes > 0 and "sensor_jump" not in cycle_flags else None,
             quality_flags=cycle_flags, rejections=dict(rejections),
         ))
-        self.current = None
-        self.pending_zero = None
 
     def _derive(self, points, cycle_id):
         rejected = Counter()

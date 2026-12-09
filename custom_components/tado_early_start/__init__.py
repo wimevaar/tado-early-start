@@ -140,7 +140,9 @@ async def async_setup_entry(hass, entry):
         await model_store.async_save(model_data)
     coordinator.set_training_rates(dataset["published_model"].get("rates", []))
     coordinator.set_comfort_cycles(dataset.get("comfort_cycles", []))
-    live = CycleCollector("live", fingerprint, bool(training_ids["aux"]), sources[1])
+    live = CycleCollector(
+        "live", fingerprint, bool(training_ids["aux"]), sources[1], defer_derivation=True,
+    )
     live.recover_interrupted(dataset.get("open_cycle"), dataset.get("observations", []))
     comfort = ComfortCollector("live")
     now = dt_util.utcnow()
@@ -200,18 +202,16 @@ async def async_setup_entry(hass, entry):
         while dirty or unsaved_comfort:
             dirty = False
             batches = (
-                (live.durations, len(live.durations)),
-                (live.rates, len(live.rates)),
                 (live.observations, len(live.observations)),
-                (live.cycles, len(live.cycles)),
+                (live.pending_derivations, len(live.pending_derivations)),
                 (unsaved_comfort, len(unsaved_comfort)),
             )
-            durations, rates, observations, cycles, samples = (
+            observations, closures, samples = (
                 rows[:size] for rows, size in batches
             )
             try:
                 await commit_training(
-                    entry_data, durations, rates, observations, cycles=cycles,
+                    entry_data, (), (), observations, live_closures=closures,
                     comfort_cycles=samples, live_open=live.open_cycle(),
                 )
             except Exception:
@@ -258,11 +258,18 @@ async def async_setup_entry(hass, entry):
             points = live.current["observations"]
             start = live.current["start"]
             end = live.pending_zero or dt_util.utcnow()
+            first = points[0] if points else None
+            if live.pending_zero:
+                end_text = live.pending_zero.isoformat()
+                last = next((point for point in reversed(points) if point["ended_at"] <= end_text), None)
+            else:
+                last = points[-1] if points else None
             details = {
                 "state": "confirming_end" if live.pending_zero else "heating",
                 "started_at": opened["started_at"],
                 "duration_minutes": max(0, (end - start).total_seconds() / 60),
-                "delta_c": points[-1]["indoor_c"] - points[0]["indoor_c"] if len(points) > 1 else None,
+                "delta_c": last["indoor_c"] - first["indoor_c"]
+                if first is not None and last is not None and last is not first else None,
             }
         coordinator.cycle_diagnostics = details
 
@@ -271,7 +278,7 @@ async def async_setup_entry(hass, entry):
         nonlocal dirty
         was_open = live.current is not None
         collect_state(live, coordinator, training_ids, evidence_states, at, measured=measured)
-        if was_open or live.current is not None or live.cycles or live.observations:
+        if was_open or live.current is not None or live.pending_derivations or live.observations:
             dirty = True
             queue_flush()
         schedule_deadline()
