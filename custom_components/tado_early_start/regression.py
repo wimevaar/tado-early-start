@@ -7,7 +7,6 @@ from math import isfinite
 from typing import Any
 
 MIN_SAMPLES = 8
-MAX_SAMPLES = 200
 
 
 class WarmupRegression:
@@ -28,7 +27,7 @@ class WarmupRegression:
                 gap = float(sample["gap_c"])
                 minutes = float(sample["minutes"])
                 outdoor = sample.get("outdoor_c")
-                if 0.3 <= gap <= 20 and 1 <= minutes <= 360:
+                if 0.1 <= gap <= 20 and 1 <= minutes <= 720:
                     self._append(gap, None if outdoor is None else float(outdoor), minutes)
                     self.samples[-1].update(
                         {key: sample[key] for key in ("started_at", "ended_at", "source") if key in sample}
@@ -42,7 +41,7 @@ class WarmupRegression:
 
     def add_sample(self, gap_c: float, outdoor_c: float | None, minutes: float) -> bool:
         """Add a completed or estimated warm-up observation."""
-        if not (0.3 <= gap_c <= 20 and 1 <= minutes <= 360):
+        if not (0.1 <= gap_c <= 20 and 1 <= minutes <= 720):
             return False
         self._append(float(gap_c), outdoor_c, float(minutes))
         return True
@@ -53,7 +52,6 @@ class WarmupRegression:
             "gap_c": gap_c, "outdoor_c": outdoor_c if outdoor_c is not None and -60 <= outdoor_c <= 65 else None,
             "minutes": minutes,
         })
-        self.samples = self.samples[-MAX_SAMPLES:]
 
     def predict(
         self, gap_c: float, outdoor_c: float | None, max_minutes: int | None = None

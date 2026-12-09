@@ -29,6 +29,21 @@ NOW = datetime(2026, 12, 6, 12, tzinfo=timezone.utc)
 
 
 class TrainingTests(unittest.TestCase):
+    def test_archive_retains_distinct_observations_and_samples(self):
+        observations = [dict(ended_at=(NOW + timedelta(seconds=i)).isoformat(), source="recorder", fingerprint="room", indoor_c=18) for i in range(20001)]
+        self.assertEqual(len(training.merge_observations(observations)), 20001)
+        samples = [dict(id=str(i), source="recorder", started_at=NOW.isoformat(), ended_at=(NOW + timedelta(seconds=i)).isoformat()) for i in range(250)]
+        self.assertEqual(len(training.merge_samples(samples, hourly=True)), 250)
+
+    def test_regression_duration_bounds_and_archive_size(self):
+        rows = [{"gap_c": 0.1, "minutes": 720, "outdoor_c": None} for _ in range(250)]
+        model = regression.WarmupRegression(rows)
+        self.assertEqual(model.sample_count, 250)
+        self.assertTrue(model.add_sample(0.1, None, 1))
+        self.assertFalse(model.add_sample(0.099, None, 1))
+        self.assertFalse(model.add_sample(0.1, None, 721))
+        self.assertEqual(model.sample_count, 251)
+
     def test_unknown_breaks_a_segment_without_synthetic_label(self):
         collector = training.Collector("live", "room")
         for minute, value, heating in [(0, 18, True), (5, 18.2, True), (10, None, False), (15, 20, True)]:

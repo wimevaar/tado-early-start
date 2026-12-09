@@ -304,10 +304,9 @@ class EarlyStartCoordinator(DataUpdateCoordinator[dict[str, float | int | str | 
 
     def set_training_dataset(self, dataset: dict) -> None:
         """Publish a complete committed dataset for this source binding."""
-        cutoff = dt_util.utcnow() - timedelta(days=90)
         samples = {
             field: [sample for sample in dataset.get(field, []) if (
-                (end := stamp(sample.get("ended_at"))) is not None and end >= cutoff
+                stamp(sample.get("ended_at")) is not None
             )]
             for field in ("samples", "rates", "comfort_cycles")
         }

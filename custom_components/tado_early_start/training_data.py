@@ -103,25 +103,18 @@ class Collector:
 
 
 def merge_observations(observations):
-    """Deduplicate overlapping imports by observation timestamp."""
+    """Deduplicate identical measured evidence without dropping distinct rooms."""
     ordered = sorted(observations, key=lambda row: (row["ended_at"], row["source"] == "live"))
-    return list({row["ended_at"]: row for row in ordered}.values())[-20_000:]
+    def identity(row):
+        return (row.get("fingerprint"), row["ended_at"], row.get("indoor_c"),
+                row.get("target_temperature_c"), row.get("outdoor_c"), row.get("demand_percent"))
+    return list({identity(row): row for row in ordered}.values())
 
 
 def merge_samples(samples, *, hourly=False):
-    """Deduplicate by ID, preferring live evidence on overlapping time ranges."""
+    """Deduplicate exact sample identities, retaining all other evidence."""
     by_id = {}
     for sample in sorted(samples, key=lambda row: (row["ended_at"], row["source"] == "live")):
-        key = sample["ended_at"][:13] if hourly else sample["id"]
+        key = sample["id"]
         by_id[key] = sample
-    ordered = list(by_id.values())
-    if not hourly:
-        live = [sample for sample in ordered if sample["source"] == "live"]
-        ordered = [
-            sample for sample in ordered
-            if sample["source"] == "live" or not any(
-                other["started_at"] < sample["ended_at"] and sample["started_at"] < other["ended_at"]
-                for other in live
-            )
-        ]
-    return ordered[-200:]
+    return list(by_id.values())

@@ -179,15 +179,10 @@ async def commit_training(data, durations, rates, observations=(), *, comfort_cy
         profile = data["fingerprint"]
         datasets = dict(model_data.get("datasets", {}))
         previous = datasets.get(profile, {})
-        cutoff = (dt_util.utcnow() - timedelta(days=90)).isoformat()
-
         def keep(key):
-            return [
-                row for row in previous.get(key, [])
-                if row["ended_at"] >= cutoff
-            ]
+            return list(previous.get(key, []))
 
-        dataset = {
+        dataset = {**previous,
             "observations": merge_observations(keep("observations") + list(observations)),
             "samples": merge_samples(keep("samples") + durations),
             "comfort_cycles": merge_samples(keep("comfort_cycles") + list(comfort_cycles)),
