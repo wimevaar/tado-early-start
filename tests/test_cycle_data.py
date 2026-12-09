@@ -8,12 +8,21 @@ from types import ModuleType
 pkg = ModuleType('cycle_test_package')
 pkg.__path__ = [str(Path(__file__).parents[1] / 'custom_components/tado_early_start')]
 sys.modules[pkg.__name__] = pkg
-from cycle_test_package.cycle_data import CycleCollector, demand_state
+from cycle_test_package.cycle_data import CycleCollector, auxiliary_state, demand_state
 
 T = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
 
 class Cycles(unittest.TestCase):
+    def test_auxiliary_only_accepts_supported_known_off(self):
+        self.assertIs(auxiliary_state('switch.heater', 'off'), False)
+        self.assertIs(auxiliary_state('switch.heater', 'on'), True)
+        self.assertIs(auxiliary_state('climate.heater', 'heat', 'idle'), False)
+        self.assertIs(auxiliary_state('climate.heater', 'off'), False)
+        self.assertIsNone(auxiliary_state('climate.heater', 'heat', 'unknown'))
+        self.assertIsNone(auxiliary_state('sensor.heater', 'off'))
+        self.assertIsNone(auxiliary_state('switch.heater', 'unavailable'))
+
     def test_demand_precedence(self):
         for p in (1, 20, 100):
             self.assertTrue(demand_state(p, 'heat', 'idle'))

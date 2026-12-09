@@ -20,6 +20,20 @@ def demand_state(percent, climate_mode, action):
     return None
 
 
+def auxiliary_state(entity_id, state, action=None):
+    """Return False only when a configured supported auxiliary is known off."""
+    if not entity_id or state in (None, 'unknown', 'unavailable'):
+        return None
+    if entity_id.startswith('switch.'):
+        return False if state == 'off' else True if state == 'on' else None
+    if entity_id.startswith('climate.'):
+        if state == 'off' or (state in ('heat', 'auto') and action in ('idle', 'off')):
+            return False
+        if state in ('heat', 'auto') and action == 'heating':
+            return True
+    return None
+
+
 class CycleCollector:
     """Consume time-ordered states; observations are only explicit measurements."""
 
