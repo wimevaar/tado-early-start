@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.2 · Data First
+
+- Use the same cycle rules for live temperature reports and Recorder replay, with a 15-minute zero-demand confirmation and a 10-minute auxiliary cooldown.
+- Retain raw evidence, cycle metadata, and training samples without age or count limits. Migrate existing archives with their source bindings.
+- Validate observed rate and duration samples after cycle closures and complete imports. Keep the last qualified model across restarts and expose training results in the existing diagnostics.
+
 ## 0.4.1
 
 - Learn from temperature changes in completed and partial warm-ups. Require eight usable trajectories before using the fitted model, then fall back to the existing estimates when the fit has insufficient support.

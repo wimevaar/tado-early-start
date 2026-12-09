@@ -6,11 +6,13 @@ import logging
 from hashlib import sha256
 import json
 
-from homeassistant.const import Platform
+from homeassistant.const import EVENT_STATE_CHANGED, EVENT_STATE_REPORTED, Platform
 from homeassistant.core import callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
-from homeassistant.helpers.event import async_track_state_change_event, async_track_time_interval
+from homeassistant.helpers.event import (
+    async_track_point_in_utc_time, async_track_state_change_event, async_track_time_interval,
+)
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
@@ -23,9 +25,11 @@ from .const import (
 )
 from .comfort import ComfortCollector
 from .coordinator import EarlyStartCoordinator, is_auxiliary_heating_active
+from .cycle_data import DATASET_SCHEMA_VERSION, CycleCollector
 from .hijack_adapter import fresh, number
-from .history_training import commit_training
-from .training_data import Collector
+from .history_training import (
+    TrainingStore, collect_state, commit_training, migrate_dataset_store, restore_training, training_sources,
+)
 from .room_control import Room, load_records, parse_ready
 
 _LOGGER = logging.getLogger(__name__)
@@ -84,8 +88,14 @@ async def async_setup_entry(hass, entry):
     prefix = f"{DOMAIN}_{entry.entry_id}"
     store = Store(hass, 1, f"{prefix}_runtime")
     calendar_store = Store(hass, 1, f"{prefix}_calendar")
-    model_store = Store(hass, 1, f"{prefix}_model_v3")
-    model_data = await model_store.async_load() or {}
+    model_store = TrainingStore(
+        hass, 1, f"{prefix}_model_v3", atomic_writes=True, serialize_in_event_loop=False,
+    )
+    loaded_model_data = await model_store.async_load() or {}
+    legacy = None
+    if loaded_model_data.get("store_schema_version", 0) < DATASET_SCHEMA_VERSION:
+        legacy = await Store(hass, 1, f"{prefix}_model_v2").async_load()
+    model_data = await hass.async_add_executor_job(migrate_dataset_store, loaded_model_data, legacy)
     calendar_data = await calendar_store.async_load() or {}
     coordinator = EarlyStartCoordinator(hass, entry)
     registry = er.async_get(hass)
@@ -113,9 +123,27 @@ async def async_setup_entry(hass, entry):
         source = registry.async_get(entity_id) if entity_id else None
         sources.append(source.id if source else entity_id)
     fingerprint = sha256(json.dumps(sources).encode()).hexdigest()[:24]
-    dataset = model_data.get("datasets", {}).get(fingerprint, {})
-    coordinator.set_training_dataset(dataset)
-    live = Collector("live", fingerprint)
+    training_ids = training_sources(coordinator)
+    datasets = model_data["datasets"]
+    power = registry.async_get(coordinator.heating_power_sensor) if coordinator.heating_power_sensor else None
+    demand_binding = power.id if power else coordinator.heating_power_sensor
+    initial = datasets.get(fingerprint, {})
+    if initial.get("demand_binding", demand_binding) != demand_binding:
+        fingerprint = sha256(json.dumps([*sources, demand_binding]).encode()).hexdigest()[:24]
+    dataset, coordinator.model, coordinator.training_diagnostics = await hass.async_add_executor_job(
+        restore_training, datasets.get(fingerprint, {}), coordinator.fallback_minutes_per_degree,
+    )
+    dataset["demand_binding"] = demand_binding
+    dataset["dataset_schema_version"] = DATASET_SCHEMA_VERSION
+    if dataset != datasets.get(fingerprint) or model_data != loaded_model_data:
+        model_data = {**model_data, "datasets": {**datasets, fingerprint: dataset}}
+        await model_store.async_save(model_data)
+    coordinator.set_training_rates(dataset["published_model"].get("rates", []))
+    coordinator.set_comfort_cycles(dataset.get("comfort_cycles", []))
+    live = CycleCollector(
+        "live", fingerprint, bool(training_ids["aux"]), sources[1], defer_derivation=True,
+    )
+    live.recover_interrupted(dataset.get("open_cycle"), dataset.get("observations", []))
     comfort = ComfortCollector("live")
     now = dt_util.utcnow()
     storage_failed = False
@@ -148,7 +176,7 @@ async def async_setup_entry(hass, entry):
         "model_store_lock": asyncio.Lock(), "history_import_task": None,
         "calendar_store": calendar_store, "calendar_entity": configured_calendar(entry),
         "calendar_last_sync": calendar_data.get("last_sync"),
-        "tasks": set(), "fingerprint": fingerprint,
+        "tasks": set(), "fingerprint": fingerprint, "indoor_binding": sources[1],
     }
     await coordinator.async_refresh()
     coordinator.async_set_updated_data({
@@ -162,11 +190,143 @@ async def async_setup_entry(hass, entry):
         await async_update_calendar(hass, entry, entry_data)
 
     tick_lock = asyncio.Lock()
+    tracked = {entity for entity in training_ids.values() if entity}
+    evidence_states = {entity: hass.states.get(entity) for entity in tracked}
+    unsaved_comfort = []
+    deadline_unsub = None
+    flush_task = None
+    dirty = False
+
+    async def flush_evidence():
+        nonlocal dirty
+        while dirty or unsaved_comfort:
+            dirty = False
+            batches = (
+                (live.observations, len(live.observations)),
+                (live.pending_derivations, len(live.pending_derivations)),
+                (unsaved_comfort, len(unsaved_comfort)),
+            )
+            observations, closures, samples = (
+                rows[:size] for rows, size in batches
+            )
+            try:
+                await commit_training(
+                    entry_data, (), (), observations, live_closures=closures,
+                    comfort_cycles=samples, live_open=live.open_cycle(),
+                )
+            except Exception:
+                dirty = True
+                _LOGGER.exception("Could not save heating evidence for %s", coordinator.climate_entity)
+                return
+            for rows, size in batches:
+                del rows[:size]
+
+    @callback
+    def queue_flush():
+        nonlocal flush_task
+        if (dirty or unsaved_comfort) and (flush_task is None or flush_task.done()):
+            flush_task = hass.async_create_task(flush_evidence())
+
+    @callback
+    def cancel_deadline():
+        nonlocal deadline_unsub
+        if deadline_unsub is not None:
+            deadline_unsub()
+            deadline_unsub = None
+
+    @callback
+    def schedule_deadline():
+        cancel_deadline()
+        if (deadline := live.deadline) is not None:
+            def due(_now):
+                nonlocal deadline_unsub, dirty
+                deadline_unsub = None
+                if room.closed:
+                    return
+                live.advance(deadline)
+                dirty = True
+                queue_flush()
+                schedule_deadline()
+                update_cycle_diagnostics()
+            deadline_unsub = async_track_point_in_utc_time(hass, callback(due), deadline)
+
+    @callback
+    def update_cycle_diagnostics():
+        opened = live.open_cycle()
+        details = {"state": "idle"}
+        if opened:
+            points = live.current["observations"]
+            start = live.current["start"]
+            end = live.pending_zero or dt_util.utcnow()
+            first = points[0] if points else None
+            if live.pending_zero:
+                end_text = live.pending_zero.isoformat()
+                last = next((point for point in reversed(points) if point["ended_at"] <= end_text), None)
+            else:
+                last = points[-1] if points else None
+            details = {
+                "state": "confirming_end" if live.pending_zero else "heating",
+                "started_at": opened["started_at"],
+                "duration_minutes": max(0, (end - start).total_seconds() / 60),
+                "delta_c": last["indoor_c"] - first["indoor_c"]
+                if first is not None and last is not None and last is not first else None,
+            }
+        coordinator.cycle_diagnostics = details
+
+    @callback
+    def learn_at(at, *, measured=False):
+        nonlocal dirty
+        was_open = live.current is not None
+        collect_state(live, coordinator, training_ids, evidence_states, at, measured=measured)
+        if was_open or live.current is not None or live.pending_derivations or live.observations:
+            dirty = True
+            queue_flush()
+        schedule_deadline()
+        update_cycle_diagnostics()
+
+    @callback
+    def training_entity(event_data):
+        return event_data["entity_id"] in tracked
+
+    @callback
+    def evidence_changed(event):
+        if room.closed:
+            return
+        entity = event.data["entity_id"]
+        state = event.data["new_state"]
+        evidence_states[entity] = state
+        learn_at(state.last_updated if state is not None else event.time_fired,
+                 measured=entity == training_ids["indoor"])
+
+    @callback
+    def indoor_report(event_data):
+        return event_data["entity_id"] == training_ids["indoor"]
+
+    @callback
+    def evidence_reported(event):
+        if not room.closed:
+            evidence_states[training_ids["indoor"]] = event.data["new_state"]
+            learn_at(event.data["last_reported"], measured=True)
+
+    async def finish_evidence():
+        cancel_deadline()
+        if flush_task is not None:
+            await flush_task
+        if dirty or unsaved_comfort:
+            await flush_evidence()
+
+    entry_data["finish_evidence"] = finish_evidence
+    entry.async_on_unload(cancel_deadline)
+    entry.async_on_unload(hass.bus.async_listen(EVENT_STATE_CHANGED, evidence_changed, event_filter=training_entity))
+    entry.async_on_unload(hass.bus.async_listen(EVENT_STATE_REPORTED, evidence_reported, event_filter=indoor_report))
+    learn_at(dt_util.utcnow())
 
     async def tick(_now=None):
         if tick_lock.locked() or room.closed:
             return
         async with tick_lock:
+            queue_flush()
+            update_cycle_diagnostics()
             await coordinator.async_refresh()
             if room.closed:
                 return
@@ -176,10 +336,11 @@ async def async_setup_entry(hass, entry):
             indoor = hass.states.get(coordinator.temperature_sensor)
             action = climate.attributes.get("hvac_action") if climate else None
             mode = climate.state if climate else None
-            if indoor is None or indoor.attributes.get("restored") or not fresh(indoor.last_reported, now, 10):
-                room_temperature = None
-            else:
-                room_temperature = current.get("current_temperature")
+            room_temperature = (
+                current.get("current_temperature")
+                if indoor and not indoor.attributes.get("restored") and fresh(indoor.last_reported, now, 10)
+                else None
+            )
             aux_id = coordinator.auxiliary_heating_entity
             power_id = coordinator.heating_power_sensor
             power = hass.states.get(power_id) if power_id else None
@@ -192,16 +353,10 @@ async def async_setup_entry(hass, entry):
                 demand=coordinator.heating_power_percent(power)
                 if power and fresh(power.last_reported, now, 10) else None,
             )
+            if sample:
+                unsaved_comfort.append(sample)
+                queue_flush()
             await room.evaluate()
-            if room.closed:
-                return
-            duration, rate = room.observe_training(live)
-            observations = live.take_observations()
-            if duration or rate or observations or sample:
-                await commit_training(
-                    entry_data, [duration] if duration else [], [rate] if rate else [], observations,
-                    comfort_cycles=[sample] if sample else [],
-                )
 
     @callback
     def queue_refresh(event):
@@ -240,11 +395,11 @@ async def async_setup_entry(hass, entry):
     await room.evaluate()
     await hass.config_entries.async_forward_entry_setups(entry, _PLATFORMS)
     if not room.option(CONF_HISTORY_TRAINING_ENABLED, False):
-        coordinator.set_history_progress("disabled", 0, message="Historical training is disabled.")
+        coordinator.set_history_progress("disabled", 0)
     elif int(dataset.get("history_training_version", 0)) >= HISTORY_TRAINING_VERSION:
-        coordinator.set_history_progress("complete", 100, message="Historical training was already imported.")
+        coordinator.set_history_progress("complete", 100)
     else:
-        coordinator.set_history_progress("not_started", 0, message="Recorder import is available on request.")
+        coordinator.set_history_progress("not_started", 0)
     return True
 
 
@@ -263,6 +418,7 @@ async def async_unload_entry(hass, entry):
     for task in tasks:
         task.cancel()
     await asyncio.gather(close, *tasks, return_exceptions=True)
+    await entry_data["finish_evidence"]()
     entries.pop(entry.entry_id, None)
     return True
 

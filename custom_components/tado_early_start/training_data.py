@@ -1,7 +1,13 @@
 """Provenanced training observations and conservative segment collection."""
 
 from datetime import timedelta
+from bisect import bisect_left
+import json
 from math import isfinite
+
+MIN_RATE = 0.02 / 60
+MAX_RATE = 18 / 60
+RATE_EPSILON = 1e-12
 
 
 def valid(value, lower, upper):
@@ -87,7 +93,7 @@ class Collector:
                 if minutes > 60:
                     break
                 rise = indoor - prior_temp
-                if minutes >= 20 and rise >= 0.2 and 0.003 <= rise / minutes <= 0.3:
+                if minutes >= 20 and rise >= 0.2 and MIN_RATE - RATE_EPSILON <= rise / minutes <= MAX_RATE + RATE_EPSILON:
                     rate_sample = self._record(
                         "rate", prior_at, at, rate_c_per_minute=rise/minutes, outdoor_c=outdoor,
                         start_temperature_c=prior_temp, target_temperature_c=target,
@@ -103,25 +109,58 @@ class Collector:
 
 
 def merge_observations(observations):
-    """Deduplicate overlapping imports by observation timestamp."""
+    """Deduplicate actual reports by sensor, timestamp and measured value."""
     ordered = sorted(observations, key=lambda row: (row["ended_at"], row["source"] == "live"))
-    return list({row["ended_at"]: row for row in ordered}.values())[-20_000:]
+
+    def identity(row):
+        if row.get("dataset_version", 0) >= 4:
+            return (row.get("fingerprint"), row.get("observation_source"),
+                    row["ended_at"], row.get("indoor_c"))
+        # Older rows represent spans and carry context that cannot be rebuilt.
+        return (row.get("fingerprint"), row.get("started_at"), row["ended_at"],
+                row.get("indoor_c"), row.get("target_temperature_c"),
+                row.get("outdoor_c"), row.get("demand_percent"),
+                row.get("hvac_action"), row.get("auxiliary_status"))
+
+    return list({identity(row): row for row in ordered}.values())
 
 
 def merge_samples(samples, *, hourly=False):
-    """Deduplicate by ID, preferring live evidence on overlapping time ranges."""
-    by_id = {}
-    for sample in sorted(samples, key=lambda row: (row["ended_at"], row["source"] == "live")):
-        key = sample["ended_at"][:13] if hourly else sample["id"]
-        by_id[key] = sample
-    ordered = list(by_id.values())
-    if not hourly:
-        live = [sample for sample in ordered if sample["source"] == "live"]
-        ordered = [
-            sample for sample in ordered
-            if sample["source"] == "live" or not any(
-                other["started_at"] < sample["ended_at"] and sample["started_at"] < other["ended_at"]
-                for other in live
-            )
-        ]
-    return ordered[-200:]
+    """Deduplicate exact archive rows; keep provenance for distinct derivations."""
+    ordered = sorted(samples, key=lambda row: (row["ended_at"], row["source"] == "live"))
+
+    def identity(row):
+        record_id = row.get("id", "")
+        if record_id.startswith("comfort:"):
+            return record_id
+        if record_id.startswith("cycle:"):
+            return record_id, row.get("reason")
+        # A cycle reconstructed from a later lookback may start at another
+        # boundary. Its identical measured endpoints still yield one label.
+        return json.dumps({
+            key: value for key, value in row.items() if key not in ("source", "cycle_id")
+        }, sort_keys=True)
+
+    return list({identity(row): row for row in ordered}.values())
+
+
+def training_samples(rows):
+    """Select non-overlapping labels, prioritizing the current derivation rules."""
+    candidates = sorted(rows, key=lambda row: (
+        -row.get("dataset_version", 0), row["ended_at"], row.get("started_at", ""),
+        row["source"] != "live", row.get("id", ""),
+    ))
+    starts, selected, untimed = [], [], []
+    for row in candidates:
+        start, end = row.get("started_at"), row["ended_at"]
+        if not start or start >= end:
+            untimed.append(row)
+            continue
+        index = bisect_left(starts, start)
+        if index and selected[index - 1]["ended_at"] > start:
+            continue
+        if index < len(starts) and starts[index] < end:
+            continue
+        starts.insert(index, start)
+        selected.insert(index, row)
+    return sorted(selected + untimed, key=lambda row: row["ended_at"])

@@ -16,6 +16,62 @@
       }
     },
     "sensor": {
+      "history_training": {
+        "name": "Historische training",
+        "state": {
+          "not_started": "Beschikbaar op verzoek",
+          "disabled": "Uitgeschakeld",
+          "pending": "Aangevraagd",
+          "querying": "Recorder lezen",
+          "processing": "Verwerken",
+          "complete": "Voltooid",
+          "unavailable": "Recordergegevens niet beschikbaar",
+          "error": "Import mislukt"
+        },
+        "state_attributes": {
+          "cycle_state": {
+            "name": "Cyclusstatus",
+            "state": {
+              "idle": "In rust",
+              "heating": "Verwarmen",
+              "confirming_end": "Einde warmtevraag bevestigen"
+            }
+          },
+          "last_cycle_end_reason": {
+            "name": "Reden einde laatste cyclus",
+            "state": {
+              "demand_ended": "Warmtevraag gestopt",
+              "interrupted": "Onderbroken"
+            }
+          },
+          "last_training_result": {
+            "name": "Laatste trainingsresultaat",
+            "state": {
+              "no_change": "Geen nieuwe trainingssamples",
+              "published": "Model gepubliceerd",
+              "unqualified": "Validatiecriteria niet gehaald",
+              "error": "Training mislukt"
+            }
+          },
+          "last_training_trigger": {
+            "name": "Aanleiding laatste training",
+            "state": {
+              "live": "Livecyclus",
+              "recorder": "Recorder-import",
+              "migration": "Archiefmigratie"
+            }
+          },
+          "published_model_source": {
+            "name": "Bron gepubliceerd model",
+            "state": {
+              "live": "Livecyclus",
+              "recorder": "Recorder-import",
+              "migration": "Archiefmigratie",
+              "fallback": "Terugvalwaarde"
+            }
+          }
+        }
+      },
       "calendar_last_sync": {
         "name": "Laatste agendasynchronisatie"
       },
@@ -77,7 +133,7 @@
           "calendar_refresh_button": "Kies bij Tado Hijack de knop Fetch Weekly Plan voor deze ruimte, zodat de integratie de agenda kan verversen voordat ze die uitleest.",
           "calendar_refresh_interval_minutes": "Hoe vaak het weekplan wordt ververst als je een knop selecteert. Standaard 15 minuten; toegestaan bereik 5–360 minuten.",
           "dry_run": "Bereken en toon voorgestelde opwarmmomenten zonder de fetch-knop in te drukken of de klimaatentiteit te wijzigen.",
-          "auxiliary_heating_entity": "Kies een klimaat-, switch- of input_boolean-entiteit voor een andere verwarming in deze ruimte. Leren pauzeert zolang die actief is en hervat nadat die tien minuten uit is.",
+          "auxiliary_heating_entity": "Gebruik een switch- of klimaatentiteit voor de bijverwarming. Leren hervat nadat de bijverwarming tien minuten aantoonbaar uit of in rust is geweest.",
           "outdoor_temperature_sensor": "Kies een temperatuursensor of weerentiteit van een willekeurige aanbieder, bijvoorbeeld Buienradar of yr.no. Bij weerentiteiten leest de integratie het standaardattribuut temperature. Laat leeg om zonder buitentemperatuur te trainen.",
           "history_training_enabled": "Leer van schone temperatuurstijgingen in de gekozen Recorder-periode, ook als de kamer de setpoint niet haalt. Zolang dit aanstaat kun je met Opnieuw trainen uit historie de periode opnieuw importeren. Zet dit uit om historische import over te slaan; live training blijft beschikbaar.",
           "history_days": "Dit is de maximale terugkijkperiode, niet een verzoek om precies zoveel dagen aan data. Home Assistant gebruikt alleen Recorder-data die binnen deze periode werkelijk bewaard is. Zonder bruikbare historie worden geen historische trainingsvoorbeelden toegevoegd; live training kan later wel beginnen.",
@@ -127,7 +183,7 @@
           "calendar_refresh_interval_minutes": "Interval voor automatisch verversen als dit is ingeschakeld. Standaard 15 minuten; toegestaan bereik 5–360 minuten.",
           "enable_plan_refresh": "Ververs het plan automatisch volgens het interval hierboven. Als dit uitstaat, gebruikt de integratie nog steeds een geldige cache; Synchroniseer agenda kan een verouderd plan op verzoek ophalen.",
           "dry_run": "Blijf voorstellen berekenen, maar druk de fetch-knop niet in en wijzig de klimaatentiteit niet.",
-          "auxiliary_heating_entity": "Leren pauzeert zolang deze andere verwarming actief is en hervat nadat die tien minuten uit is.",
+          "auxiliary_heating_entity": "Gebruik een switch- of klimaatentiteit voor de bijverwarming. Leren hervat nadat de bijverwarming tien minuten aantoonbaar uit of in rust is geweest.",
           "outdoor_temperature_sensor": "Kies een temperatuursensor of weerentiteit van een willekeurige aanbieder, bijvoorbeeld Buienradar of yr.no. Bij weerentiteiten leest de integratie het standaardattribuut temperature. Laat leeg om zonder buitentemperatuur te trainen.",
           "history_training_enabled": "Leer van schone temperatuurstijgingen in de gekozen Recorder-periode, ook als de kamer de setpoint niet haalt. Zolang dit aanstaat kun je met Opnieuw trainen uit historie de periode opnieuw importeren. Zet dit uit om historische import over te slaan; live training blijft beschikbaar.",
           "history_days": "Maximale terugkijkperiode. Alleen Recorder-data die in deze periode werkelijk bewaard is, wordt geïmporteerd. Zonder bruikbare historie zijn er geen historische voorbeelden; live training kan later wel beginnen.",

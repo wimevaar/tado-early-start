@@ -30,6 +30,9 @@ class ComfortCollector:
 
     def __init__(self, source):
         self.source = source
+        self.reset()
+
+    def reset(self):
         self.last_at = None
         self.last_target = None
         self.last_indoor = None

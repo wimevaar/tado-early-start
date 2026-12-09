@@ -111,23 +111,12 @@ Tado controls the zone again when the timer runs out. A calendar is
 optional, so entries without one keep the manual `schedule` and `cancel`
 services.
 
-If another heater can warm the same room, select its climate, switch, or
-input-boolean entity as the supplemental heater status. Learning pauses while
-it is active: no new rate samples are collected, but clean rates measured before
-it activated are retained. After it turns off, the integration waits ten
-minutes, takes a fresh temperature baseline, and resumes measuring. Recorder
-import applies the same cooldown and only keeps temperature rises while the
-selected entity is known to be off. A rise can train the historical rate
-estimate even if the Tado setpoint was not reached. A measurement interval that
-crosses an auxiliary-heater activation or a Tado target change is discarded.
-The ten-minute cool-down is a heuristic; residual heat can still affect the
-later measured rise.
-Choose the entity before the first historical import when possible: selecting
-it later does not remove previously stored training samples or repeat an
-already completed history import. Use **Retrain from history** after changing
-the selected entity so the configured Recorder window is analyzed again.
-Recorder needs to retain state changes for the selected entity to exclude past
-active periods.
+If another heater can warm the same room, select its switch or climate entity
+as the supplemental heater status. A cycle is eligible after ten continuous
+minutes of confirmed off or idle status. Active, unknown, and unsupported
+statuses interrupt clean collection. Temperature reports from those periods
+remain in the archive with quality flags. Recorder replay applies the same
+rules using recorded state changes.
 The maximum preheat time is adjustable per room in integration options; calendar
 and manual schedules use the same setting (60 minutes by default, configurable
 from 15 to 360 minutes).
@@ -155,23 +144,45 @@ separately from the model equation.
 
 ## How it learns
 
-The room collects clean, observed warm-ups and heating-rate windows. Recorder
-can supply additional observations while the room follows its schedule.
-Historical import runs in the background. Retraining replaces only the Recorder
-observations for the current inputs. Older raw data remains in its original
-storage, and the new model uses the observations it can validate.
+Early Start records actual room-temperature reports during manual heating,
+scheduled heating, Early Start and idle periods. A known positive Tado heating
+percentage starts or continues a cycle when the room sensor and auxiliary
+status qualify. When the heating percentage is unavailable, the climate mode
+and HVAC action supply demand evidence. Zero demand closes a cycle after 15
+continuous minutes, with the cycle end set to the first zero. Shorter pauses
+count toward elapsed time. Setpoint changes and reaching the target leave the
+heating cycle open.
 
-A model uses held-out day groups to decide whether regression improves on the
-existing rate estimate or fallback. Outdoor effects are used only with enough
-variation and held-out examples. Open or unknown heating conditions, incomplete
-warm-ups, and missing evidence never become duration labels.
-The **Warm-up model** sensor exposes sample counts and validation error.
+Clean cycles supply non-overlapping rate windows of 15 to 360 minutes.
+Duration labels use the measured time to reach within 0.1 °C of a stable target,
+between 1 and 720 minutes. Flat, falling, interrupted, and contaminated evidence
+is retained with the available context. Recorder replay and live collection
+share these rules. Recorder import adds available evidence within the configured
+lookback. Early Start keeps its existing archives across imports and restarts,
+with unlimited age and row count.
+
+Each live cycle closure requests training once and a complete Recorder import
+requests training once. Held-out day groups determine whether regression
+improves on the existing rate estimate or fallback. Outdoor effects require
+sufficient variation and held-out examples. The last qualified model remains
+available across restarts. The **Historical training** sensor shows cycle
+details, archive counts, rejection reasons and the latest fit result. The
+**Warm-up model** sensor shows the fitted equation and validation error.
+
+### Upgrade and rollback for 0.4.2
+
+Before upgrading, back up Home Assistant, including its `.storage` directory.
+On restart, Early Start upgrades each room's `tado_early_start_<entry_id>_model_v3`
+archive in place and retains earlier source bindings. Any older v2 store is
+also preserved. Recorder can supply additional evidence only where Home
+Assistant still has history. To roll back, pause automatic heating, back up
+the 0.4.2 archive separately, restore the 0.4.1 integration files and the
+pre-upgrade model-store backup with Home Assistant stopped, then restart.
 
 Until there are enough training observations, it falls back to the recent
 observed heating rate, then the median of historical Tado-only temperature-rise
 measurements, then the configurable default (12 minutes per °C by default).
-At least three clean historical rises are needed before that historical rate
-is used.
+The historical rate requires at least three clean rises across two days.
 The estimate sensor exposes which method currently supplies its value:
 `weather_regression`, `regression`, `observed_heating_rate`,
 `historical_heating_rate`, or `fallback`.

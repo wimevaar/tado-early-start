@@ -151,7 +151,7 @@ class CancelPlannedStartButton(RoomActionButton):
 
 
 class HistoryRetrainButton(ButtonEntity):
-    """Re-read Recorder data and replace imported heating-rate measurements."""
+    """Import available Recorder evidence into the existing room archive."""
 
     entity_description = ButtonEntityDescription(
         key="history_retrain",
@@ -181,16 +181,10 @@ class HistoryRetrainButton(ButtonEntity):
         )
         coordinator = self._entry_data["coordinator"]
         if not enabled:
-            coordinator.set_history_progress(
-                "disabled",
-                0,
-                message="Historical training is disabled in this room's settings.",
-            )
+            coordinator.set_history_progress("disabled", 0)
             return
         current_task = self._entry_data.get("history_import_task")
         if current_task is not None and not current_task.done():
             return
-        coordinator.set_history_progress(
-            "pending", 0, message="Historical training was requested from the button."
-        )
+        coordinator.set_history_progress("pending", 0)
         start_history_import(self.hass, self._entry, self._entry_data)

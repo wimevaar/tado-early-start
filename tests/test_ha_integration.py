@@ -20,6 +20,7 @@ if HA_AVAILABLE:
     from custom_components.tado_early_start.calendar_budget import RefreshBudget
     from custom_components.tado_early_start.calendar_schedule import native_plan_diagnostic
     from custom_components.tado_early_start.config_flow import TadoEarlyStartConfigFlow
+    from custom_components.tado_early_start.coordinator import EarlyStartCoordinator
     from custom_components.tado_early_start.history_training import run_import
     from homeassistant.exceptions import HomeAssistantError
     from homeassistant.helpers.storage import Store
@@ -381,16 +382,16 @@ class TestRoomIntegration(unittest.IsolatedAsyncioTestCase):
 
     async def test_recorder_publish_is_atomic_and_failed_import_keeps_previous_model(self):
         self.hass.config.components.add("recorder")
-        self.coordinator.heating_power_sensor = None
-        self.coordinator.outdoor_temperature_sensor = None
-        self.coordinator.auxiliary_heating_entity = None
-        self.coordinator.set_history_progress = lambda *args, **kwargs: None
-        published = []
-        self.coordinator.set_training_dataset = published.append
-        self.entry.options = {}
-        beginning = dt_util.utcnow() - timedelta(minutes=30)
         indoor = self.coordinator.temperature_sensor
         climate = self.coordinator.climate_entity
+        entry = SimpleNamespace(
+            entry_id="recorder_test", pref_disable_polling=False, options={},
+            async_on_unload=self.addAsyncCleanup,
+            data={"climate_entity": climate, "temperature_sensor": indoor},
+        )
+        coordinator = EarlyStartCoordinator(self.hass, entry)
+        self.room.coordinator = coordinator
+        beginning = dt_util.utcnow() - timedelta(minutes=45)
         previous = beginning - timedelta(minutes=5)
         events = {
             indoor: [SimpleNamespace(
@@ -412,26 +413,45 @@ class TestRoomIntegration(unittest.IsolatedAsyncioTestCase):
                 entity_id=indoor, last_updated=at, state=str(18 + minutes / 10),
                 attributes={"unit_of_measurement": "°C"},
             ))
+        events[climate].append(SimpleNamespace(
+            entity_id=climate, last_updated=beginning + timedelta(minutes=21), state="heat",
+            attributes={"hvac_action": "idle", "temperature": 20, "temperature_unit": "°C"},
+        ))
         store = MemoryStore()
         data = {
-            "room": self.room, "fingerprint": "test", "model_store": store,
-            "model_data": {}, "model_store_lock": asyncio.Lock(),
+            "room": self.room, "fingerprint": "test", "indoor_binding": indoor,
+            "model_store": store, "model_data": {}, "model_store_lock": asyncio.Lock(),
         }
-        execute = AsyncMock(return_value=events)
-        with patch("custom_components.tado_early_start.history_training.get_instance",
-                   return_value=SimpleNamespace(async_add_executor_job=execute)):
+
+        def published_after_save():
+            self.assertEqual(len(store.records), 1)
+            self.assertIs(data["model_data"], store.records[0])
+
+        execute = AsyncMock(side_effect=[[], events, [], RuntimeError("Recorder stopped")])
+        with (
+            patch("custom_components.tado_early_start.history_training.get_instance",
+                  return_value=SimpleNamespace(async_add_executor_job=execute)),
+            patch.object(coordinator, "publish_training_diagnostics",
+                         side_effect=published_after_save) as publish,
+        ):
             await run_import(self.hass, data, 1)
-            self.assertEqual(len(published), 1)
-            self.assertEqual(published[0]["samples"][0]["minutes"], 20)
-            self.assertEqual(published[0]["samples"][0]["source"], "recorder")
-            self.assertEqual(published[0]["samples"][0]["start_temperature_c"], 18)
-            self.assertEqual(published[0]["comfort_cycles"][0]["minutes"], 20)
-            self.assertEqual(published[0]["comfort_cycles"][0]["source"], "recorder")
-            execute.side_effect = RuntimeError("Recorder stopped")
+            publish.assert_called_once_with()
+            committed = data["model_data"]
+            dataset = committed["datasets"]["test"]
+            self.assertEqual(dataset["samples"][0]["minutes"], 20)
+            self.assertEqual(dataset["samples"][0]["source"], "recorder")
+            self.assertEqual(dataset["samples"][0]["start_temperature_c"], 18)
+            self.assertEqual(dataset["comfort_cycles"][0]["minutes"], 20)
+            self.assertEqual(dataset["comfort_cycles"][0]["source"], "recorder")
+            model = coordinator.model
+            diagnostics = coordinator.training_diagnostics
             with self.assertLogs("custom_components.tado_early_start.history_training", level="ERROR"):
                 await run_import(self.hass, data, 1)
+            publish.assert_called_once_with()
         self.assertEqual(len(store.records), 1)
-        self.assertEqual(len(published), 1)
+        self.assertIs(data["model_data"], committed)
+        self.assertIs(coordinator.model, model)
+        self.assertIs(coordinator.training_diagnostics, diagnostics)
 
 
 @unittest.skipUnless(HA_AVAILABLE, "Home Assistant is available in the HA CI job")
