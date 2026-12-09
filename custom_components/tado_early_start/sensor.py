@@ -175,6 +175,11 @@ class HistoryTrainingSensor(CoordinatorEntity[EarlyStartCoordinator], SensorEnti
 
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_has_entity_name = True
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_translation_key = "history_training"
+    _attr_options = [
+        "not_started", "disabled", "pending", "querying", "processing", "complete", "unavailable", "error",
+    ]
 
     def __init__(self, coordinator: EarlyStartCoordinator, entry: ConfigEntry) -> None:
         super().__init__(coordinator)
@@ -193,8 +198,12 @@ class HistoryTrainingSensor(CoordinatorEntity[EarlyStartCoordinator], SensorEnti
         return str(data.get("history_training_status", "not_started"))
 
     @property
-    def extra_state_attributes(self) -> dict[str, int | str]:
+    def extra_state_attributes(self) -> dict[str, Any]:
         data = self.coordinator.data or {}
+        diagnostics = self.coordinator.training_diagnostics
+        cycle = self.coordinator.cycle_diagnostics
+        closed = diagnostics.get("last_closed_cycle") or {}
+        fit = diagnostics.get("last_training") or {}
         return {
             "progress_percent": int(data.get("history_training_progress", 0)),
             "events_processed": int(data.get("history_events_processed", 0)),
@@ -202,6 +211,22 @@ class HistoryTrainingSensor(CoordinatorEntity[EarlyStartCoordinator], SensorEnti
             "new_warmup_samples": int(data.get("history_new_samples", 0)),
             "new_heating_rate_samples": int(data.get("history_new_rate_samples", 0)),
             "message": str(data.get("history_message", "")),
+            "cycle_state": cycle["state"],
+            "cycle_started_at": cycle.get("started_at", closed.get("started_at")),
+            "cycle_duration_minutes": cycle.get("duration_minutes", closed.get("duration_minutes")),
+            "cycle_delta_c": cycle.get("delta_c", closed.get("delta_c")),
+            "last_cycle_ended_at": closed.get("ended_at"),
+            "last_cycle_end_reason": closed.get("reason"),
+            "archive_counts": diagnostics.get("archive_counts", {}),
+            "rejection_counts": diagnostics.get("rejection_counts", {}),
+            "training_requests": diagnostics.get("training_requests", 0),
+            "last_training_at": fit.get("timestamp"),
+            "last_training_result": fit.get("result"),
+            "last_training_trigger": fit.get("trigger"),
+            "last_training_new_duration_samples": fit.get("new_duration_samples", 0),
+            "last_training_new_rate_samples": fit.get("new_rate_samples", 0),
+            "published_model_version": diagnostics.get("model_version"),
+            "published_model_source": diagnostics.get("model_source", "fallback"),
         }
 
 

@@ -34,18 +34,19 @@ observations.
 
 ## How it learns
 
-When a scheduled setpoint starts, the integration records the indoor
-temperature, requested temperature, and (if configured) outdoor temperature.
-When the room sensor reaches the target, it stores the elapsed warm-up time.
-If the room misses the ready-by time, it estimates the full duration from the
-observed rise rate and remaining temperature gap, then stores that estimate.
-Training data is saved across Home Assistant restarts and capped at 200 runs
-per room.
+Live collection records actual temperature reports from all heating sources
+and tags them with heat demand and auxiliary-heater context. Recorder replay
+uses the same rules. Clean cycles start with positive demand and close after
+15 continuous minutes of zero demand. Short pauses count toward elapsed time.
+Rate windows can span target changes. Duration samples require a measured
+arrival within 0.1 °C of a stable target.
 
-If historical training is enabled, it also reads the selected entities from
-Home Assistant Recorder and tries to identify prior heating cycles and target
-crossings. Only cycles with enough recorded state changes can be reconstructed;
-history removed by Recorder's retention policy is unavailable.
+Raw observations, cycles, and samples remain available across restarts without
+age or count limits. Use **Retrain from history** to import evidence Recorder
+still has within the configured lookback. The **Historical training** sensor
+shows the current cycle, archive counts, and the last training result. See the
+[root README](../../README.md#upgrade-and-rollback-for-042) for storage
+migration and rollback.
 
 The **Estimated heat-up time** sensor reports the expected time to the next
 valid calendar target when one is available, otherwise to the current Tado
@@ -56,12 +57,11 @@ The **Warm-up model** sensor keeps showing the fitted equation even when the
 current target is already reached. It separates the learned equation from the
 current estimate status.
 
-After eight valid warm-up observations, it fits a small ridge regression in
-plain Python. The base model predicts duration from the indoor-to-target gap.
-Once there are at least eight runs with outdoor readings spanning at least
-3 °C, the model also uses a cold-weather interaction with the indoor-to-target
-gap. No external machine-learning package is required. The maximum lead setting
-caps scheduled start times, not the Estimated heat-up time sensor.
+The regression predicts duration from the indoor-to-target gap. It can use
+an outdoor-temperature interaction when the data has sufficient variation.
+Each live cycle closure and completed Recorder import requests validation on
+held-out days. The last qualified model remains available when new data does
+not qualify.
 
 Until there are enough training observations, it falls back to the recent
 observed heating rate, then to the configurable default (12 minutes per °C by
@@ -120,13 +120,10 @@ the temperature and leaves the mode unchanged.
 
 ## Limits
 
-- The regression learns from completed early-start schedules and, when enabled,
-  reconstructed historical cycles. It does not import history into the database.
-- Outdoor influence is learned only when the sensor has supplied enough varied
-  readings during historical or scheduled warm-ups. Until then, the indoor-only
-  model or fallback is used.
-- Missed-deadline runs are approximate labels based on the observed rate, so
-  they are less reliable than runs where the target was reached.
+- Duration training uses measured target arrivals. Clean partial rises can
+  supply rate samples.
+- Outdoor influence requires varied readings. The indoor-only model and
+  existing fallback remain available without outdoor measurements.
 - Heat-up time also depends on ventilation, occupancy, heating output, and
   thermal mass. The estimate is a guide. Scheduled starts are bounded by the
   maximum lead setting; the diagnostic estimate is not.

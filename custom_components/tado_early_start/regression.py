@@ -53,6 +53,12 @@ class WarmupRegression:
             "minutes": minutes,
         })
 
+    def validate(self) -> bool:
+        """Fit and evaluate the existing hold-out policy before publication."""
+        if self._validated is None:
+            self._validated = self._validate_models()
+        return bool(self._validated)
+
     def predict(
         self, gap_c: float, outdoor_c: float | None, max_minutes: int | None = None
     ) -> float | None:

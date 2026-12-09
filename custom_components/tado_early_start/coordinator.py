@@ -32,15 +32,14 @@ from .const import (
 from .comfort import comfort_hint
 from .regression import WarmupRegression
 from .hijack_adapter import fresh, number, stamp
+from .training_data import MAX_RATE, MIN_RATE, RATE_EPSILON
 
 _LOGGER = logging.getLogger(__name__)
-_MIN_VALID_RATE = 0.02 / 60  # Issue #7: °C/min
-_MAX_VALID_RATE = 18 / 60
 
 
 def temperature_state_to_c(state: State | None) -> float | None:
     """Read a temperature sensor or weather entity state in Celsius."""
-    if state is None:
+    if state is None or state.state in ("unknown", "unavailable"):
         return None
     attributes = state.attributes
     # Recorder may return a LazyState, which exposes entity_id but does not
@@ -114,6 +113,8 @@ class EarlyStartCoordinator(DataUpdateCoordinator[dict[str, float | int | str | 
         self.set_historical_rates(historical_rates or [])
         self.model = WarmupRegression(training_samples)
         self._comfort_cycles = []
+        self.training_diagnostics = {}
+        self.cycle_diagnostics = {"state": "idle"}
         self._history_progress: dict[str, float | int | str] = {
             "history_training_status": "not_started",
             "history_training_progress": 0,
@@ -243,6 +244,15 @@ class EarlyStartCoordinator(DataUpdateCoordinator[dict[str, float | int | str | 
             **self._history_progress,
         }
 
+    def publish_training_diagnostics(self):
+        if self.data is not None:
+            self.async_set_updated_data({
+                **self.data,
+                "training_samples": self.model.sample_count,
+                "historical_rate_samples": self.historical_rate_sample_count,
+                "learned_rate": self.learned_rate,
+            })
+
     def set_history_progress(
         self,
         status: str,
@@ -303,24 +313,24 @@ class EarlyStartCoordinator(DataUpdateCoordinator[dict[str, float | int | str | 
         return sum(core) / len(core)
 
     def set_training_dataset(self, dataset: dict) -> None:
-        """Publish a complete committed dataset for this source binding."""
-        samples = {
-            field: [sample for sample in dataset.get(field, []) if (
-                stamp(sample.get("ended_at")) is not None
-            )]
-            for field in ("samples", "rates", "comfort_cycles")
-        }
-        live = [sample for sample in samples["rates"] if sample["source"] == "live"]
+        """Publish the committed data for the current source binding."""
+        snapshot = dataset.get("published_model", {})
+        if "published_model" not in dataset:
+            snapshot = {field: dataset.get(field, []) for field in ("samples", "rates")}
+            self.model = WarmupRegression(
+                snapshot["samples"], self.fallback_minutes_per_degree, snapshot["rates"]
+            )
+            self.set_training_rates(snapshot["rates"])
+        self.set_comfort_cycles(dataset.get("comfort_cycles", []))
+
+    def set_comfort_cycles(self, cycles):
+        self._comfort_cycles = [cycle for cycle in cycles if stamp(cycle.get("ended_at")) is not None]
+
+    def set_training_rates(self, rates):
         self._rates.clear()
-        if len(live) >= 3 and len({sample["ended_at"][:10] for sample in live}) >= 2:
-            for sample in live[-60:]:
-                self._rates.append((stamp(sample["ended_at"]), sample["rate_c_per_minute"]))
-        history = [sample for sample in samples["rates"] if sample["source"] == "recorder"]
-        if len({sample["ended_at"][:10] for sample in history}) < 2:
-            history = []
-        self.set_historical_rates(history)
-        self.model = WarmupRegression(samples["samples"], self.fallback_minutes_per_degree, samples["rates"])
-        self._comfort_cycles = samples["comfort_cycles"]
+        for sample in [row for row in rates if row["source"] == "live"][-60:]:
+            self._rates.append((stamp(sample["ended_at"]), sample["rate_c_per_minute"]))
+        self.set_historical_rates([row for row in rates if row["source"] == "recorder"])
 
     def comfort_preview(self, current, target):
         return comfort_hint(self._comfort_cycles, current, target)
@@ -332,7 +342,7 @@ class EarlyStartCoordinator(DataUpdateCoordinator[dict[str, float | int | str | 
             try:
                 rate = float(sample["rate_c_per_minute"])
                 outdoor = sample.get("outdoor_c")
-                if not (_MIN_VALID_RATE <= rate <= _MAX_VALID_RATE):
+                if not (MIN_RATE - RATE_EPSILON <= rate <= MAX_RATE + RATE_EPSILON):
                     continue
                 self._historical_rates.append(
                     {
