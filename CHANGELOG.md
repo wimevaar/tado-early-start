@@ -1,6 +1,8 @@
 # Changelog
 
-## 0.4.2 · Data First
+## 0.4.3 · Data First
+
+- Publish the merged Data First implementation under a new version because the earlier 0.4.2 GitHub release pointed to the pre-Data First commit.
 
 - Use the same cycle rules for live temperature reports and Recorder replay, with a 15-minute zero-demand confirmation and a 10-minute auxiliary cooldown.
 - Retain raw evidence, cycle metadata, and training samples without age or count limits. Migrate existing archives with their source bindings.

@@ -1,0 +1,59 @@
+name: Publish Data First 0.4.3
+
+# One-time publication, only after the version bump on main passes Validate.
+on:
+  workflow_run:
+    workflows: ["Validate"]
+    branches: [main]
+    types: [completed]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-data-first-0-4-3
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Publish only the validated Data First version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          VERSION=$(python -c 'import json; print(json.load(open("custom_components/tado_early_start/manifest.json"))["version"])')
+          if [ "$VERSION" != "0.4.3" ]; then
+            echo "Not the requested release version; skipping."
+            exit 0
+          fi
+          git merge-base --is-ancestor 706b7a6f958b29017c05e611731ddc6fa9bc0b68 "$HEAD_SHA"
+          if ! grep -q '"archive_counts"' custom_components/tado_early_start/sensor.py; then
+            echo "Missing Data First diagnostics"; exit 1
+          fi
+          if gh release view "$VERSION" >/dev/null 2>&1; then
+            echo "Release already exists; not overwriting it."
+            exit 0
+          fi
+          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${VERSION}" --silent 2>/dev/null; then
+            echo "Unexpected existing tag; refusing to publish."
+            exit 1
+          fi
+          gh release create "$VERSION" --target "$HEAD_SHA" --title "0.4.3 · Data First" --notes "$(cat <<'NOTES'
+          Data First: more permissive training data, shared live/Recorder cycle logic, unlimited archive retention, and automatic model training after a cycle closes or a full historical import completes.
+          
+          This is the corrected publication of the merged Data First code. The earlier 0.4.2 tag pointed to pre-Data First code.
+          
+          Automated validation passed before publication. User acceptance testing remains open in issue #7. See the README for migration and rollback guidance.
+          NOTES
+          )"
