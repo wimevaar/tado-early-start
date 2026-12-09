@@ -92,3 +92,13 @@ class Cycles(unittest.TestCase):
         c.update(T+timedelta(minutes=723), 19.9, 20, None, False)
         c.advance(T+timedelta(minutes=738))
         self.assertEqual([x['minutes'] for x in c.durations], [1, 720])
+
+    def test_target_changes_without_measurements_split_duration(self):
+        c = CycleCollector('live', 'room')
+        c.update(T, 18, 19, None, True, measured=True)
+        c.update(T+timedelta(minutes=1), 18, 20, None, True)
+        c.update(T+timedelta(minutes=2), 18, 19, None, True)
+        c.update(T+timedelta(minutes=3), 18.9, 19, None, True, measured=True)
+        c.update(T+timedelta(minutes=4), 18.9, 19, None, False)
+        c.advance(T+timedelta(minutes=19))
+        self.assertEqual(c.durations, [])

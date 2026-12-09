@@ -50,6 +50,8 @@ class CycleCollector:
         self.durations = []
         self.last_observation = None
         self.last_at = None
+        self.target = None
+        self.target_epoch = 0
 
     def _record(self, kind, start, end, **kwargs):
         return {'id': f'{kind}:{self.fingerprint}:{start.isoformat()}:{end.isoformat()}',
@@ -66,6 +68,10 @@ class CycleCollector:
             raise ValueError('events must be ordered')
         self.advance(at)
         self.last_at = at
+        target = target if valid(target, 0, 40) else None
+        if target != self.target:
+            self.target = target
+            self.target_epoch += 1
         if self.has_auxiliary:
             if auxiliary is not False:
                 self.aux_off_since = None
@@ -90,7 +96,6 @@ class CycleCollector:
         if not measured or not indoor_valid:
             return
         outdoor = outdoor if valid(outdoor, -60, 65) else None
-        target = target if valid(target, 0, 40) else None
         flags = []
         if not clean:
             flags.append('auxiliary')
@@ -108,7 +113,8 @@ class CycleCollector:
                            cycle_id=(self.current['start'].isoformat() if self.current else None))
         self.observations.append(row)
         if self.current is not None:
-            point = {'at': at, 'indoor': indoor, 'target': target, 'outdoor': outdoor, 'flags': flags}
+            point = {'at': at, 'indoor': indoor, 'target': target, 'target_epoch': self.target_epoch,
+                     'outdoor': outdoor, 'flags': flags}
             self.current['observations'].append(point)
             self.last_observation = point
 
@@ -153,10 +159,12 @@ class CycleCollector:
             end += 1
         baseline = None
         target = None
+        target_epoch = None
         completed = False
         baseline_seen = False
         for p in points:
-            if p['target'] != target:
+            if p['target_epoch'] != target_epoch:
+                target_epoch = p['target_epoch']
                 target = p['target']
                 baseline = None
                 completed = False
