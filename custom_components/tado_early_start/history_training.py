@@ -167,7 +167,7 @@ async def commit_training(data, durations, rates, observations=(), *, cycles=(),
             "cycles": merge_samples(keep("cycles") + list(cycles)),
             "samples": merge_samples(keep("samples") + durations),
             "comfort_cycles": merge_samples(keep("comfort_cycles") + list(comfort_cycles)),
-            "rates": merge_samples(keep("rates") + rates, hourly=True),
+            "rates": merge_samples(keep("rates") + rates),
             "history_training_version": HISTORY_TRAINING_VERSION if import_complete else previous.get("history_training_version", 0),
         }
         datasets[profile] = dataset

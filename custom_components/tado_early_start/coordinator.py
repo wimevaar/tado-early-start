@@ -34,8 +34,8 @@ from .regression import WarmupRegression
 from .hijack_adapter import fresh, number, stamp
 
 _LOGGER = logging.getLogger(__name__)
-_MIN_VALID_RATE = 0.003  # °C/min; ignore tiny sensor noise
-_MAX_VALID_RATE = 0.30  # °C/min; ignore bad readings and direct sunlight spikes
+_MIN_VALID_RATE = 0.02 / 60  # Issue #7: °C/min
+_MAX_VALID_RATE = 18 / 60
 
 
 def temperature_state_to_c(state: State | None) -> float | None:
@@ -110,7 +110,7 @@ class EarlyStartCoordinator(DataUpdateCoordinator[dict[str, float | int | str | 
         self._previous: tuple[datetime, float] | None = None
         self._auxiliary_off_since: datetime | None = None
         self._rates: deque[tuple[datetime, float]] = deque(maxlen=60)
-        self._historical_rates: deque[dict[str, float | None]] = deque(maxlen=200)
+        self._historical_rates: deque[dict[str, float | None]] = deque()
         self.set_historical_rates(historical_rates or [])
         self.model = WarmupRegression(training_samples)
         self._comfort_cycles = []
@@ -328,7 +328,7 @@ class EarlyStartCoordinator(DataUpdateCoordinator[dict[str, float | int | str | 
     def set_historical_rates(self, samples: list[dict]) -> None:
         """Replace the historical clean heating-rate observations."""
         self._historical_rates.clear()
-        for sample in samples[-200:]:
+        for sample in samples:
             try:
                 rate = float(sample["rate_c_per_minute"])
                 outdoor = sample.get("outdoor_c")
