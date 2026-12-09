@@ -13,7 +13,8 @@ from homeassistant.util.unit_conversion import TemperatureConverter
 from .const import CONF_HISTORY_DAYS, DEFAULT_HISTORY_DAYS, HISTORY_TRAINING_VERSION
 from .comfort import ComfortCollector
 from .coordinator import is_auxiliary_heating_active, temperature_state_to_c
-from .training_data import Collector, heating_observation, merge_observations, merge_samples
+from .cycle_data import CycleCollector, auxiliary_state, demand_state as resolve_demand
+from .training_data import merge_observations, merge_samples
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -43,15 +44,14 @@ async def run_import(hass, data, days):
     ids["permission"] = room.option("operator_gate_entity")
     sources = {entity_id: kind for kind, entity_id in ids.items() if entity_id}
     end = dt_util.utcnow()
-    days = min(90, max(1, int(days)))
+    days = max(1, int(days))
     start = end - timedelta(days=days)
-    collector = Collector("recorder", data["fingerprint"])
+    collector = CycleCollector("recorder", data["fingerprint"], bool(ids["aux"]))
     comfort = ComfortCollector("recorder")
     comfort_cycles = []
     seen = set()
-    durations, rates, observations = [], [], []
+    durations, rates, observations, cycles = [], [], [], []
     last = {}
-    auxiliary_since = None
     progress("querying", 0, message="Reading Recorder history.")
     try:
         for index in range(days):
@@ -69,26 +69,7 @@ async def run_import(hass, data, days):
                 if kind in last and last[kind][0] >= at:
                     continue
                 seen.add(kind)
-                previous = last.get(kind)
                 last[kind] = at, state
-                if kind == "aux":
-                    is_off = state.state in ("off", "idle") or (
-                        state.state in ("heat", "auto") and state.attributes.get("hvac_action") == "idle"
-                    )
-                    if not is_off:
-                        auxiliary_since = None
-                        collector.reset()
-                    elif auxiliary_since is None:
-                        auxiliary_since = at
-                if kind == "climate":
-                    if previous and (
-                        previous[1].attributes.get("temperature") != state.attributes.get("temperature")
-                    ):
-                        collector.reset()
-                    if not heating_observation(state):
-                        collector.reset()
-                if kind == "permission" and state.state != "on":
-                    collector.reset()
                 end_of_timestamp = (
                     index_in_batch + 1 == len(events) or events[index_in_batch + 1][0] != at
                 )
@@ -97,54 +78,53 @@ async def run_import(hass, data, days):
                     indoor_at, indoor_state = last.get("indoor", (None, None))
                     demand_at, demand_state = last.get("demand", (None, None))
                     action = climate_state.attributes.get("hvac_action") if climate_state else None
+                    auxiliary = last.get("aux", (None, None))[1]
+                    auxiliary_clean = auxiliary_state(
+                        ids["aux"], auxiliary.state if auxiliary else None,
+                        auxiliary.attributes.get("hvac_action") if auxiliary else None,
+                    )
+                    percent = coordinator.heating_power_percent(demand_state)
+                    demand = resolve_demand(percent,
+                        climate_state.state if climate_state else None, action)
+                    indoor_is_event = any(event[0] == at and event[1] == "indoor" for event in events)
+                    collector.update(
+                        at,
+                        temperature_state_to_c(indoor_state) if indoor_is_event else None,
+                        _target(hass, climate_state) if climate_state else None,
+                        temperature_state_to_c(last.get("outdoor", (None, None))[1]),
+                        demand, auxiliary_clean, measured=indoor_is_event,
+                        demand_percent=percent, hvac_action=action,
+                    )
                     cycle = comfort.observe(
                         at,
-                        temperature_state_to_c(indoor_state)
-                        if indoor_at is not None and at - indoor_at <= timedelta(hours=1) else None,
+                        temperature_state_to_c(indoor_state) if indoor_at is not None else None,
                         _target(hass, climate_state) if climate_state and climate_state.state in ("auto", "heat") else None,
                         action == "heating" if action in ("heating", "idle", "off") else None,
                         clean=not ids["aux"] or not is_auxiliary_heating_active(last.get("aux", (None, None))[1]),
                         has_auxiliary=bool(ids["aux"]),
-                        demand=coordinator.heating_power_percent(demand_state)
-                        if demand_at is not None and at - demand_at <= timedelta(minutes=10) else None,
+                        demand=percent,
                     )
                     if cycle:
                         comfort_cycles.append(cycle)
-                if kind != "indoor" or at < start:
-                    continue
-                climate_at, climate = last.get("climate", (None, None))
-                heating = bool(
-                    heating_observation(climate) and at - climate_at <= timedelta(minutes=10)
-                    and (not ids["permission"] or ("permission" in last and last["permission"][1].state == "on"))
-                    and (not ids["aux"] or (auxiliary_since is not None and at - auxiliary_since >= timedelta(minutes=10)))
-                )
-                outdoor_at, outdoor = last.get("outdoor", (None, None))
-                demand_at, demand_state = last.get("demand", (None, None))
-                demand = (
-                    coordinator.heating_power_percent(demand_state)
-                    if demand_at is not None and at - demand_at <= timedelta(minutes=10) else None
-                )
-                target = _target(hass, climate) if heating else None
-                duration, rate = collector.observe(
-                    at, temperature_state_to_c(state), target,
-                    temperature_state_to_c(outdoor)
-                    if outdoor_at is not None and at - outdoor_at <= timedelta(hours=1) else None,
-                    heating, demand=demand,
-                )
-                if duration:
-                    durations.append(duration)
-                if rate:
-                    rates.append(rate)
-            observations = merge_observations(observations + collector.take_observations())
+            observations = merge_observations(observations + collector.observations)
+            durations = merge_samples(durations + collector.durations)
+            rates = merge_samples(rates + collector.rates)
+            cycles = merge_samples(cycles + collector.cycles)
+            collector.observations.clear(); collector.durations.clear(); collector.rates.clear(); collector.cycles.clear()
             comfort_cycles = merge_samples(comfort_cycles)
             durations = merge_samples(durations)
-            rates = merge_samples(rates, hourly=True)
+            rates = merge_samples(rates)
             progress("processing", int(95 * (index + 1) / days), new_samples=len(durations))
             await asyncio.sleep(0)
         if events_missing(seen, ids):
             progress("unavailable", 0, message="Recorder has no history for a required source.")
             return
-        await commit_training(data, durations, rates, observations, comfort_cycles=comfort_cycles, import_complete=True)
+        collector.advance(end)
+        cycles = merge_samples(cycles + collector.cycles)
+        durations = merge_samples(durations + collector.durations)
+        rates = merge_samples(rates + collector.rates)
+        observations = merge_observations(observations + collector.observations)
+        await commit_training(data, durations, rates, observations, cycles=cycles, comfort_cycles=comfort_cycles, import_complete=True)
     except asyncio.CancelledError:
         raise
     except Exception:
