@@ -386,6 +386,7 @@ class TestRoomIntegration(unittest.IsolatedAsyncioTestCase):
         climate = self.coordinator.climate_entity
         entry = SimpleNamespace(
             entry_id="recorder_test", pref_disable_polling=False, options={},
+            async_on_unload=self.addAsyncCleanup,
             data={"climate_entity": climate, "temperature_sensor": indoor},
         )
         coordinator = EarlyStartCoordinator(self.hass, entry)
