@@ -26,7 +26,7 @@ from .coordinator import EarlyStartCoordinator, is_auxiliary_heating_active
 from .coordinator import temperature_state_to_c
 from .cycle_data import CycleCollector, auxiliary_state, demand_state
 from .hijack_adapter import fresh, number
-from .history_training import commit_training
+from .history_training import commit_training, migrate_dataset_store
 from .room_control import Room, load_records, parse_ready
 
 _LOGGER = logging.getLogger(__name__)
@@ -86,7 +86,10 @@ async def async_setup_entry(hass, entry):
     store = Store(hass, 1, f"{prefix}_runtime")
     calendar_store = Store(hass, 1, f"{prefix}_calendar")
     model_store = Store(hass, 1, f"{prefix}_model_v3")
-    model_data = await model_store.async_load() or {}
+    loaded_model_data = await model_store.async_load() or {}
+    model_data = migrate_dataset_store(loaded_model_data)
+    if model_data != loaded_model_data:
+        await model_store.async_save(model_data)
     calendar_data = await calendar_store.async_load() or {}
     coordinator = EarlyStartCoordinator(hass, entry)
     registry = er.async_get(hass)

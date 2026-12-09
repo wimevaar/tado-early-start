@@ -17,6 +17,28 @@ from .cycle_data import CycleCollector, auxiliary_state, demand_state as resolve
 from .training_data import merge_observations, merge_samples
 
 _LOGGER = logging.getLogger(__name__)
+DATASET_SCHEMA_VERSION = 3
+
+
+def migrate_dataset_store(payload):
+    """Version stored archives in place while preserving every legacy row."""
+    payload = dict(payload) if isinstance(payload, dict) else {}
+    datasets = payload.get("datasets")
+    if not isinstance(datasets, dict):
+        datasets = {}
+    migrated = {}
+    for fingerprint, old in datasets.items():
+        if not isinstance(old, dict):
+            continue
+        dataset = dict(old)
+        for field in ("observations", "samples", "rates", "comfort_cycles", "cycles"):
+            rows = dataset.get(field, [])
+            dataset[field] = list(rows) if isinstance(rows, (list, tuple)) else []
+        dataset["dataset_schema_version"] = DATASET_SCHEMA_VERSION
+        migrated[fingerprint] = dataset
+    payload["datasets"] = migrated
+    payload["store_schema_version"] = DATASET_SCHEMA_VERSION
+    return payload
 
 
 def start_history_import(hass, entry, entry_data):
@@ -169,6 +191,7 @@ async def commit_training(data, durations, rates, observations=(), *, cycles=(),
             "comfort_cycles": merge_samples(keep("comfort_cycles") + list(comfort_cycles)),
             "rates": merge_samples(keep("rates") + rates),
             "history_training_version": HISTORY_TRAINING_VERSION if import_complete else previous.get("history_training_version", 0),
+            "dataset_schema_version": DATASET_SCHEMA_VERSION,
         }
         datasets[profile] = dataset
         payload = {"datasets": datasets}
